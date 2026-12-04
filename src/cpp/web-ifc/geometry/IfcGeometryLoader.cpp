@@ -2516,8 +2516,10 @@ namespace webifc::geometry
             }
         }
         curve.arcSegments.push_back(curve.points.size());
+        const bool fullCircle = std::abs(std::abs(openingAngleRad) - 2 * CONST_PI) < 1e-12;
         int numPointsCurrentArc = _circleSegments;
-        numPointsCurrentArc = std::max(numPointsCurrentArc, 4);
+        // A full circle has _circleSegments sides and repeats its first point at the end.
+        numPointsCurrentArc = fullCircle ? std::max(numPointsCurrentArc, 3) + 1 : std::max(numPointsCurrentArc, 4);
         double deltaAngle = openingAngleRad / (numPointsCurrentArc - 1);
         double angle = startRad;
         std::vector<glm::dvec3> points;
@@ -2568,7 +2570,8 @@ namespace webifc::geometry
             glm::dvec4 pos = position3D * glm::dvec4(vec, 1);
             exactEndPos = glm::dvec3(pos);
         }
-        points.back() = exactEndPos; // Overwrite last point with exact endpoint
+        // Overwrite last point with exact endpoint; a full circle closes on a copy of its first point.
+        points.back() = fullCircle ? points.front() : exactEndPos;
 
         // Compute exact tangent at startRad
         glm::dvec3 startTangent;

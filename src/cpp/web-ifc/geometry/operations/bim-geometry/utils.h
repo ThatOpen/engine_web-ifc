@@ -320,13 +320,14 @@ namespace bimGeometry
 	{
 		Curve c;
         const bool fullCircle = std::abs(std::abs(endRad - startRad) - 2 * static_cast<double>(CONST_PI)) < 1e-12;
-        // Full circles include a duplicated closing endpoint.
-        numSegments = std::max(fullCircle ? 4 : 3, numSegments);
+        numSegments = std::max(3, numSegments);
+        // A full circle has numSegments sides and repeats its first point at the end.
+        const int numPoints = fullCircle ? numSegments + 1 : numSegments;
 		if (normalToCenterEnding)
 		{
 			double sweep_angle = (endRad - startRad);
 
-			double step = sweep_angle / (numSegments - 1);
+			double step = sweep_angle / (numPoints - 1);
 
 			if (endRad > startRad)
 			{
@@ -339,9 +340,9 @@ namespace bimGeometry
 				endRad -= step / 2;
 			}
 
-			for (int i = 0; i < numSegments; i++)
+			for (int i = 0; i < numPoints; i++)
 			{
-				double ratio = static_cast<double>(i) / (numSegments - 1);
+				double ratio = static_cast<double>(i) / (numPoints - 1);
 				double angle = startRad + ratio * (endRad - startRad);
 
 				glm::dvec2 circleCoordinate;
@@ -378,9 +379,9 @@ namespace bimGeometry
 		}
 		else
 		{
-			for (int i = 0; i < numSegments; i++)
+			for (int i = 0; i < numPoints; i++)
 			{
-				double ratio = static_cast<double>(i) / (numSegments - 1);
+				double ratio = static_cast<double>(i) / (numPoints - 1);
 				double angle = startRad + ratio * (endRad - startRad);
 
 				glm::dvec2 circleCoordinate;
