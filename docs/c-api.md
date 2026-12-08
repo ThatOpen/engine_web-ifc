@@ -26,6 +26,19 @@ ninja -C build_capi web-ifc-capi-test
 node build_capi/web-ifc-capi-test.js tests/ifcfiles/public/AC20-FZK-Haus.ifc
 ```
 
+`src/cpp/capi/test/capi_smoke.py` is an optional example of using the shared library from Python with the
+standard library's `ctypes` (no extra packages). Nothing runs it by default. It prints the same summary and hash
+as the C test program, and with the same request file and output path it applies the same edits and saves
+byte-identical files:
+
+```sh
+python src/cpp/capi/test/capi_smoke.py build/libweb-ifc-c.so tests/ifcfiles/public/AC20-FZK-Haus.ifc
+```
+
+On Windows, `--dll-dir <dir>` adds a directory searched for the library's own dependencies (for example the C++
+runtime DLLs of the toolchain). `wifc_model_save_to_file` needs a `FILE` from the library's C runtime; the
+example takes `fopen` from UCRT (`ucrtbase`) on Windows and from libc elsewhere.
+
 ## Rules
 
 - **Status codes.** Every function returns a `wifc_status` (`WIFC_OK` = 0). Results are written through
