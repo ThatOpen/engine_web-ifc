@@ -23,6 +23,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 option(WEB_IFC_WASM_NATIVE_EXCEPTIONS "Use native WebAssembly exception handling (requires a compatible runtime)" ON)
 option(BUILD_SHARED_LIBS "Build web-ifc as a shared library instead of static" OFF)
+option(WEB_IFC_C_API "Build the C API (capi/web_ifc_c.h): a shared library natively, a test program under emscripten" OFF)
 set(WEB_IFC_WASM_EXCEPTION_FLAG "-fexceptions")
 # The brep engine catches its own refusals with native wasm exceptions: a build with it uses them throughout.
 if(WEB_IFC_WASM_NATIVE_EXCEPTIONS OR BREP_ENGINE OR BREP_HAVE_KERNEL)
@@ -339,4 +340,33 @@ if(NOT EMSCRIPTEN)
 	install(FILES ${CMAKE_CURRENT_BINARY_DIR}/web-ifc-config.cmake
 		DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/web-ifc
 	)
+endif()
+
+# Opt-in C API (off by default: nothing below is configured unless WEB_IFC_C_API is ON).
+if(WEB_IFC_C_API)
+	enable_language(C)
+	if(EMSCRIPTEN)
+		# No native toolchain is needed to check it: the C API and a C test program built as one node program.
+		add_executable(web-ifc-capi-test ${web-ifc-source} "./capi/web_ifc_c.cpp" "./capi/test/capi_test.c")
+		param_setter(web-ifc-capi-test)
+		target_include_directories(web-ifc-capi-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/capi)
+		target_link_options(web-ifc-capi-test PRIVATE
+			${WEB_IFC_WASM_EXCEPTION_FLAG}
+			-sALLOW_MEMORY_GROWTH=1
+			-sMAXIMUM_MEMORY=4GB
+			-sSTACK_SIZE=5MB
+			-sNODERAWFS=1
+			-sENVIRONMENT=node
+			-sEXIT_RUNTIME=1
+		)
+	else()
+		add_library(web-ifc-c SHARED "./capi/web_ifc_c.cpp")
+		target_link_libraries(web-ifc-c PRIVATE web-ifc-library)
+		target_compile_definitions(web-ifc-c PRIVATE WIFC_BUILD_SHARED)
+		set_target_properties(web-ifc-c PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+		target_include_directories(web-ifc-c PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/capi>)
+		add_executable(web-ifc-capi-test "./capi/test/capi_test.c")
+		target_link_libraries(web-ifc-capi-test PRIVATE web-ifc-c)
+		target_compile_definitions(web-ifc-capi-test PRIVATE WIFC_USE_SHARED)
+	endif()
 endif()
