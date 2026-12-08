@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <vector>
 #include <algorithm>
 #include <glm/glm.hpp>
@@ -432,101 +433,44 @@ namespace bimGeometry
 		return points;
 	}
 
+	// Points of a clothoid (Euler spiral) segment: its curvature varies linearly with length, from
+	// 1 / StartRadiusOfCurvature to 1 / EndRadiusOfCurvature (radius 0 = infinite, positive = counter-clockwise).
+	// The heading is theta(s) = theta0 + k0 * s + (k1 - k0) * s^2 / (2 * L), and the position is integrated from it, so spirals
+	// that start or end on a finite radius (ovoid transitions) and both turn directions follow the same formula.
+	// Returns segments + 1 points, evenly spaced along the length.
 	inline std::vector<glm::dvec2> SolveClothoid(uint16_t segments, glm::dvec2 startPoint, double ifcStartDirection, double StartRadiusOfCurvature, double EndRadiusOfCurvature, double SegmentLength)
 	{
 		std::vector<glm::dvec2> points;
 
-		bool inverse = false;
-		if (abs(StartRadiusOfCurvature) > abs(EndRadiusOfCurvature))
+		const double k0 = StartRadiusOfCurvature == 0 ? 0.0 : 1.0 / StartRadiusOfCurvature;
+		const double k1 = EndRadiusOfCurvature == 0 ? 0.0 : 1.0 / EndRadiusOfCurvature;
+		const double dk = SegmentLength > 0 ? (k1 - k0) / SegmentLength : 0.0;
+		auto heading = [&](double s)
+		{ return ifcStartDirection + k0 * s + 0.5 * dk * s * s; };
+
+		// 5-point Gauss-Legendre on sub-intervals of at most 5 m
+		static const double gaussX[5] = {0.0, -0.5384693101056831, 0.5384693101056831, -0.9061798459386640, 0.9061798459386640};
+		static const double gaussW[5] = {0.5688888888888889, 0.4786286704993665, 0.4786286704993665, 0.2369268850561891, 0.2369268850561891};
+
+		const int numChords = std::max<int>(segments, 1);
+		const double chord = SegmentLength / numChords;
+		const int numSub = std::max(1, static_cast<int>(std::ceil(std::abs(chord) / 5.0)));
+		const double h = chord / numSub;
+
+		glm::dvec2 pt = startPoint;
+		points.push_back(pt);
+		for (int c = 0; c < numChords; c++)
 		{
-			inverse = true;
-		}
-    
-		double A = sqrt(abs(EndRadiusOfCurvature - StartRadiusOfCurvature) * SegmentLength);
-		double Api = A * sqrt(CONST_PI);
-		double uMax = SegmentLength / Api;
-
-
-		double vSin = 0;
-		double vCos = 0;
-
-		glm::dvec2 DirectionX(
-			glm::cos(ifcStartDirection),
-			glm::sin(ifcStartDirection));
-		glm::dvec2 DirectionY(
-			-glm::sin(ifcStartDirection),
-			glm::cos(ifcStartDirection));
-
-		if (EndRadiusOfCurvature < 0 || StartRadiusOfCurvature < 0)
-		{
-			DirectionY.x = -DirectionY.x;
-			DirectionY.y = -DirectionY.y;
-		}
-
-		if (inverse)
-		{
-			DirectionX.x = -DirectionX.x;
-			DirectionX.y = -DirectionX.y;
-		}
-
-		double def = 2000;
-		double dif = def / segments;
-		double count = 0;
-		double tram = uMax / (def - 1);
-		glm::dvec2 end(0, 0);
-		glm::dvec2 prev(0, 0);
-		glm::dvec2 endDir;
-		for (double c = 1; c < def + 1; c++)
-		{
-			prev = end;
-			end = startPoint + Api * (DirectionX * vCos + DirectionY * vSin);
-			if (c == def || c == 1 || count >= dif)
+			for (int k = 0; k < numSub; k++)
 			{
-				points.push_back(end);
-				count = 0;
+				const double mid = (c * numSub + k + 0.5) * h;
+				for (int g = 0; g < 5; g++)
+				{
+					const double theta = heading(mid + 0.5 * h * gaussX[g]);
+					pt += 0.5 * h * gaussW[g] * glm::dvec2(std::cos(theta), std::sin(theta));
+				}
 			}
-			if (c == def)
-			{
-				endDir = prev - end;
-			}
-			double val = c * tram;
-			vSin += sin(CONST_PI * ((A * val * val) / (2 * abs(A)))) * tram;
-			vCos += cos(CONST_PI * ((A * val * val) / (2 * abs(A)))) * tram;
-			count++;
-		}
-
-		if (inverse)
-		{
-			DirectionX.x = -DirectionX.x;
-			DirectionX.y = -DirectionX.y;
-
-			glm::dvec2 newDirectionX(
-				endDir.x,
-				endDir.y);
-			glm::dvec2 newDirectionY(
-				-endDir.y,
-				endDir.x);
-
-			if (EndRadiusOfCurvature < 0 || StartRadiusOfCurvature < 0)
-			{
-				newDirectionY.x = -newDirectionY.x;
-				newDirectionY.y = -newDirectionY.y;
-			}
-
-			newDirectionX = glm::normalize(newDirectionX);
-			newDirectionY = glm::normalize(newDirectionY);
-
-			for (uint32_t i = 0; i < points.size(); i++)
-			{
-				double xx = points[i].x - end.x;
-				double yy = points[i].y - end.y;
-				double dx = xx * newDirectionX.x + yy * newDirectionX.y;
-				double dy = xx * newDirectionY.x + yy * newDirectionY.y;
-				double newDx = startPoint.x + DirectionX.x * dx + DirectionY.x * dy;
-				double newDy = startPoint.y + DirectionX.y * dx + DirectionY.y * dy;
-				points[i].x = newDx;
-				points[i].y = newDy;
-			}
+			points.push_back(pt);
 		}
 
 		return points;
