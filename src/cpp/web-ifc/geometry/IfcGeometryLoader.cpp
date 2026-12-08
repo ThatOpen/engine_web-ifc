@@ -927,7 +927,9 @@ namespace webifc::geometry
 
         glm::dvec2 StartPoint(StartDistAlong, StartHeight);
 
-        std::vector<glm::dvec2> points = bimGeometry::SolveParabola(_circleSegments, StartPoint, HorizontalLength, StartHeight, StartGradient, EndGradient);
+        // Chords at most 1 mm off the parabola (heights are in model units)
+        const double maxSagitta = 0.001 / _cache.GetLinearScalingFactor();
+        std::vector<glm::dvec2> points = bimGeometry::SolveParabola(_circleSegments, StartPoint, HorizontalLength, StartHeight, StartGradient, EndGradient, maxSagitta);
 
         glm::dvec2 desp = glm::dvec2(StartPoint.x - points[0].x, StartPoint.y - points[0].y);
 

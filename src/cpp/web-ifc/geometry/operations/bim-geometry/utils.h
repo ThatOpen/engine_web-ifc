@@ -486,11 +486,24 @@ namespace bimGeometry
 		return c;
 	}
 
-	inline std::vector<glm::dvec2> SolveParabola(uint16_t segments, [[maybe_unused]] glm::dvec2 startPoint, double HorizontalLength, double StartHeight, double StartGradient, double EndGradient)
+	// Points of a parabolic vertical curve, `segments` chords or more. With `maxSagitta` > 0, the chords are made short
+	// enough that none deviates from the parabola by more than `maxSagitta`: the sagitta of a chord of horizontal
+	// length h is |g1 - g0| * h^2 / (8 * L). The number of chords is capped at `maxSegments`.
+	inline std::vector<glm::dvec2> SolveParabola(uint16_t segments, [[maybe_unused]] glm::dvec2 startPoint, double HorizontalLength, double StartHeight, double StartGradient, double EndGradient, double maxSagitta = 0, uint16_t maxSegments = 4096)
 	{
 		std::vector<glm::dvec2> points;
 
 		double R = HorizontalLength / (EndGradient - StartGradient);
+
+		const double curvature = HorizontalLength > 0 ? std::abs(EndGradient - StartGradient) / HorizontalLength : 0;
+		if (maxSagitta > 0 && curvature > 0)
+		{
+			const double needed = std::ceil(HorizontalLength / std::sqrt(8 * maxSagitta / curvature));
+			if (needed > segments)
+			{
+				segments = static_cast<uint16_t>(std::min<double>(needed, std::max(segments, maxSegments)));
+			}
+		}
 
 		for (double i = 0; i <= segments; i++)
 		{
