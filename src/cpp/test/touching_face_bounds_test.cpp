@@ -46,3 +46,50 @@ TEST(TouchingInnerFaceBound)
         }
     }
 }
+
+TEST(InnerFaceBoundTouchingWithinRounding)
+{
+    using namespace webifc::geometry;
+    // A face cut out of an exported model: one hole vertex lies on the outline, rounded to 0.46 nm outside it.
+    // Whichever vertex the hole's loop starts with, the face must keep its hole.
+    const std::vector<glm::dvec2> outline = {
+        {0, 6}, {2.7150000047, 6}, {2.7150000047, 0}, {2.1900000046, 0}, {2.1900000046, 1.05729628404}, {-1.28551391754E-9, 2.59075079685}};
+    const std::vector<glm::dvec2> hole = {
+        {-1.6311716422E-9, 2.88373669835}, {2.1900000046, 1.35028218531}, {2.1900000046, 2.45526213445}, {2.4300000046, 2.45526213445}};
+    auto shoelace = [](const std::vector<glm::dvec2>& poly) {
+        double area = 0;
+        for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+            area += (poly[j].x - poly[i].x) * (poly[j].y + poly[i].y);
+        return std::abs(area) / 2;
+    };
+    const double expected = shoelace(outline) - shoelace(hole);
+    for (size_t start = 0; start < hole.size(); start++)
+    {
+        IfcBound3D outer{};
+        outer.type = IfcBoundType::OUTERBOUND;
+        outer.orientation = true;
+        for (const auto& p : outline)
+            outer.curve.points.push_back({p.x, 0.02, p.y});
+        IfcBound3D inner{};
+        inner.type = IfcBoundType::BOUND;
+        inner.orientation = true;
+        for (size_t i = 0; i < hole.size(); i++)
+        {
+            const auto& p = hole[(start + i) % hole.size()];
+            inner.curve.points.push_back({p.x, 0.02, p.y});
+        }
+        std::vector<IfcBound3D> bounds{outer, inner};
+        IfcGeometry geometry;
+        TriangulateBounds(geometry, bounds, 1);
+        double area = 0;
+        for (uint32_t i = 0; i < geometry.numFaces; i++)
+        {
+            const auto face = geometry.GetFace(i);
+            const auto a = geometry.GetPoint(face.i0);
+            const auto b = geometry.GetPoint(face.i1);
+            const auto c = geometry.GetPoint(face.i2);
+            area += glm::length(glm::cross(b - a, c - a)) / 2;
+        }
+        ASSERT(std::abs(area - expected) < 1e-6);
+    }
+}
