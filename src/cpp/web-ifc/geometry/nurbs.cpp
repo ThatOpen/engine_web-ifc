@@ -5,7 +5,10 @@
 #include "operations/geometryutils.h"
 #include <tinynurbs/tinynurbs.h>
 #include <CDT.h>
+#include <cstring>
+#include <functional>
 #include <numeric>
+#include <unordered_map>
 #include <string>
 
 namespace webifc::geometry{
@@ -17,62 +20,79 @@ namespace webifc::geometry{
 		auto uv_points {this->get_uv_points()};
 		auto indices {get_triangulation_uv_points(uv_points)};
 
-		// Subdivide resulting triangles to increase definition
-		// r indicates the level of subdivision, currently 3 you can increase it to 5
-		for (size_t r = 0; r < 3; r++)
-		{
-			auto num_indices{indices.size()};
-			std::vector<uint32_t> newIndices;
-			newIndices.reserve(num_indices / 3 * 12);
-			Nurbs::uv_points_t newUVPoints;
-			newUVPoints.reserve(num_indices / 3 * 6);
+		// Subdivide the UV triangles where the surface bends away from them. An edge is split at its UV midpoint
+		// while the surface point there is more than `tolerance` from the edge's 3D midpoint, at most
+		// NURBS_MAX_SUBDIVISION times. The decision depends on the edge alone (its end points and how often it
+		// was split), so two triangles sharing an edge always split it alike and the mesh has no cracks.
+		// The previous fixed subdivision split every edge 3 times; flat or small faces now keep fewer triangles.
+		const double tolerance = NURBS_CHORD_TOLERANCE / this->scaling;
 
-			for (size_t i = 0; i < num_indices; i += 3)
+		std::unordered_map<uint64_t, std::unordered_map<uint64_t, glm::dvec3>> cache;
+		auto bits = [](double d) { uint64_t b; std::memcpy(&b, &d, sizeof(b)); return b; };
+		auto evaluate = [&](uv_point_t const& p) -> glm::dvec3 const& {
+			auto& row = cache[bits(p.x)];
+			auto it = row.find(bits(p.y));
+			if (it == row.end()) it = row.emplace(bits(p.y), tinynurbs::surfacePoint(*this->nurbs, p.x, p.y)).first;
+			return it->second;
+		};
+		auto emit = [&](uv_point_t const& p0, uv_point_t const& p1, uv_point_t const& p2) {
+			glm::dvec3 pt00 = evaluate(p0), pt01 = evaluate(p1), pt10 = evaluate(p2);
+			// Positive UV winding follows dS/du x dS/dv, regardless of bound order.
+			const auto u = p1 - p0, v = p2 - p0;
+			if (u.x * v.y - u.y * v.x < 0) std::swap(pt01, pt10);
+			geometry.AddFace(pt00, pt01, pt10);
+		};
+		auto needsSplit = [&](uv_point_t const& a, uv_point_t const& b, int level) {
+			if (level >= NURBS_MAX_SUBDIVISION) return false;
+			const glm::dvec3 mid = evaluate((a + b) * 0.5);
+			return glm::distance(mid, (evaluate(a) + evaluate(b)) * 0.5) > tolerance;
+		};
+		// Triangle a, b, c with the subdivision levels of its edges ab, bc, ca
+		std::function<void(uv_point_t, uv_point_t, uv_point_t, int, int, int)> subdivide =
+			[&](uv_point_t a, uv_point_t b, uv_point_t c, int lab, int lbc, int lca) {
+			bool sab = needsSplit(a, b, lab), sbc = needsSplit(b, c, lbc), sca = needsSplit(c, a, lca);
+			const int count = sab + sbc + sca;
+			if (count == 0)
 			{
-				auto const& p0 = newUVPoints.emplace_back(std::move(uv_points[indices[i + 0]]));
-				auto const& p1 = newUVPoints.emplace_back(std::move(uv_points[indices[i + 1]]));
-				auto const& p2 = newUVPoints.emplace_back(std::move(uv_points[indices[i + 2]]));
-				newUVPoints.emplace_back((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
-				newUVPoints.emplace_back((p0.x + p2.x) / 2, (p0.y + p2.y) / 2);
-				newUVPoints.emplace_back((p1.x + p2.x) / 2, (p1.y + p2.y) / 2);
-
-				int offset = newUVPoints.size() - 6;
-
-				newIndices.push_back(offset + 0);
-				newIndices.push_back(offset + 3);
-				newIndices.push_back(offset + 4);
-
-				newIndices.push_back(offset + 3);
-				newIndices.push_back(offset + 5);
-				newIndices.push_back(offset + 4);
-
-				newIndices.push_back(offset + 3);
-				newIndices.push_back(offset + 1);
-				newIndices.push_back(offset + 5);
-
-				newIndices.push_back(offset + 4);
-				newIndices.push_back(offset + 5);
-				newIndices.push_back(offset + 2);
+				emit(a, b, c);
+				return;
 			}
-
-			uv_points = newUVPoints;
-			indices = newIndices;
-		}
+			// Rotate (a, b, c) -> (b, c, a) until ab is split and, with two split edges, bc is the other one
+			for (int r = 0; r < 2 && !(sab && (count != 2 || sbc)); r++)
+			{
+				std::swap(a, b); std::swap(b, c);
+				std::swap(lab, lbc); std::swap(lbc, lca);
+				std::swap(sab, sbc); std::swap(sbc, sca);
+			}
+			const int inner = std::max({lab, lbc, lca}) + 1;
+			const uv_point_t mab = (a + b) * 0.5;
+			if (count == 1)
+			{
+				subdivide(a, mab, c, lab + 1, inner, lca);
+				subdivide(mab, b, c, lab + 1, lbc, inner);
+			}
+			else if (count == 2)
+			{
+				const uv_point_t mbc = (b + c) * 0.5;
+				subdivide(mab, b, mbc, lab + 1, lbc + 1, inner);
+				subdivide(a, mab, mbc, lab + 1, inner, inner);
+				subdivide(a, mbc, c, inner, lbc + 1, lca);
+			}
+			else
+			{
+				const uv_point_t mbc = (b + c) * 0.5, mca = (c + a) * 0.5;
+				subdivide(a, mab, mca, lab + 1, inner, lca + 1);
+				subdivide(mab, b, mbc, lab + 1, lbc + 1, inner);
+				subdivide(mca, mbc, c, inner, lbc + 1, lca + 1);
+				subdivide(mab, mbc, mca, inner, inner, inner);
+			}
+		};
 
 		for (size_t i = 0; i < indices.size(); i += 3)
 		{
-			auto const& p0 {uv_points[indices[i + 0]]};
-			auto const& p1 {uv_points[indices[i + 1]]};
-			auto const& p2 {uv_points[indices[i + 2]]};
-			auto pt00 {tinynurbs::surfacePoint(*this->nurbs, p0.x, p0.y)};
-			auto pt01 {tinynurbs::surfacePoint(*this->nurbs, p1.x, p1.y)};
-			auto pt10 {tinynurbs::surfacePoint(*this->nurbs, p2.x, p2.y)};
-            // Positive UV winding follows dS/du x dS/dv, regardless of bound order.
-            const auto u = p1 - p0, v = p2 - p0;
-            if (u.x * v.y - u.y * v.x < 0) std::swap(pt01, pt10);
-			geometry.AddFace(pt00, pt01, pt10);
+			subdivide(uv_points[indices[i + 0]], uv_points[indices[i + 1]], uv_points[indices[i + 2]], 0, 0, 0);
 		}
-	}	
+	}
 
 	Nurbs::Nurbs(IfcGeometry& geometry, std::vector<IfcBound3D>const & bounds, IfcSurface const& surface, double const scaling)
 		: geometry{geometry}, 

@@ -19,6 +19,10 @@ namespace webifc::geometry{
 	struct IfcSurface;
 
 	constexpr double rotations 		{ 6.0 };
+	// Largest distance (in metres) between a B-spline surface and the chords of its mesh, and how often an
+	// edge of the initial triangulation may be halved to reach it
+	constexpr double NURBS_CHORD_TOLERANCE { 0.001 };
+	constexpr int NURBS_MAX_SUBDIVISION { 3 };
   constexpr auto pi {glm::pi<double>()};
   constexpr auto pi2 {glm::two_pi<double>()};
 
