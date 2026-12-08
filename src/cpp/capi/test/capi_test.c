@@ -418,10 +418,23 @@ int main(int argc, char **argv)
             char *mem = NULL, *path;
             size_t memSize = 0, readSize = 0;
             unsigned char *back;
+#ifdef _WIN32
+            /* no open_memstream on Windows: an anonymous temporary file, read back */
+            FILE *memFile = tmpfile();
+            if (!memFile) return 2;
+            CHECK(wifc_model_save_to_file(api, model, memFile), WIFC_OK);
+            fflush(memFile);
+            memSize = (size_t)ftell(memFile);
+            rewind(memFile);
+            mem = (char *)malloc(memSize + 1);
+            if (!mem || fread(mem, 1, memSize, memFile) != memSize) return 2;
+            fclose(memFile);
+#else
             FILE *memFile = open_memstream(&mem, &memSize);
             if (!memFile) return 2;
             CHECK(wifc_model_save_to_file(api, model, memFile), WIFC_OK);
             fclose(memFile);
+#endif
             if (memSize != saved.size || memcmp(mem, saved.data, memSize) != 0) { fprintf(stderr, "in-memory FILE save differs\n"); return 1; }
             free(mem);
             path = (char *)malloc(strlen(argv[3]) + 6);
