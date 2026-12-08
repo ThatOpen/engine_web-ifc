@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <new>
 #include <string>
 #include <vector>
@@ -244,6 +245,68 @@ namespace
         const size_t end = static_cast<size_t>(reinterpret_cast<const char *>(field) - reinterpret_cast<const char *>(s)) + sizeof(T);
         return s->struct_size >= end;
     }
+
+    wifc_status OpenSource(wifc_api *api, const std::function<uint32_t(char *, size_t, size_t)> &source, const wifc_settings *settings, uint32_t *out_model_id)
+    {
+        // (the caller runs this inside Guard)
+        {
+            if (out_model_id == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_model_id is required");
+            webifc::manager::LoaderSettings ls;
+            if (settings != nullptr)
+            {
+                if (settings->struct_size < sizeof(uint32_t)) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "settings->struct_size is too small");
+                // Fields are read only if the caller's struct is large enough to hold them.
+                if (Has(settings, &settings->coordinate_to_origin)) ls.COORDINATE_TO_ORIGIN = settings->coordinate_to_origin != 0;
+                if (Has(settings, &settings->circle_segments))
+                {
+                    if (settings->circle_segments < 3 || settings->circle_segments > 0xFFFF) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "circle_segments must be 3..65535");
+                    ls.CIRCLE_SEGMENTS = static_cast<uint16_t>(settings->circle_segments);
+                }
+                if (Has(settings, &settings->tape_size))
+                {
+                    if (settings->tape_size == 0) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "tape_size must not be 0");
+                    ls.TAPE_SIZE = settings->tape_size;
+                }
+                if (Has(settings, &settings->memory_limit)) ls.MEMORY_LIMIT = static_cast<uint32_t>(std::min<uint64_t>(settings->memory_limit, 0xFFFFFFFFu));
+                if (Has(settings, &settings->linewriter_buffer)) ls.LINEWRITER_BUFFER = static_cast<uint16_t>(std::min<uint32_t>(settings->linewriter_buffer, 0xFFFF));
+                if (Has(settings, &settings->tolerance_plane_intersection)) ls.TOLERANCE_PLANE_INTERSECTION = settings->tolerance_plane_intersection;
+                if (Has(settings, &settings->tolerance_plane_deviation)) ls.TOLERANCE_PLANE_DEVIATION = settings->tolerance_plane_deviation;
+                if (Has(settings, &settings->tolerance_back_deviation_distance)) ls.TOLERANCE_BACK_DEVIATION_DISTANCE = settings->tolerance_back_deviation_distance;
+                if (Has(settings, &settings->tolerance_inside_outside_perimeter)) ls.TOLERANCE_INSIDE_OUTSIDE_PERIMETER = settings->tolerance_inside_outside_perimeter;
+                if (Has(settings, &settings->tolerance_scalar_equality)) ls.TOLERANCE_SCALAR_EQUALITY = settings->tolerance_scalar_equality;
+                if (Has(settings, &settings->plane_refit_iterations)) ls.PLANE_REFIT_ITERATIONS = static_cast<uint16_t>(std::min<uint32_t>(settings->plane_refit_iterations, 0xFFFF));
+                if (Has(settings, &settings->boolean_union_threshold)) ls.BOOLEAN_UNION_THRESHOLD = static_cast<uint16_t>(std::min<uint32_t>(settings->boolean_union_threshold, 0xFFFF));
+                if (Has(settings, &settings->export_polylines)) ls.EXPORT_POLYLINES = settings->export_polylines != 0;
+            }
+            const uint32_t modelID = api->manager.CreateModel(ls);
+            auto *loader = api->manager.GetIfcLoader(modelID);
+            if (!loader->LoadFile(source))
+            {
+                api->manager.CloseModel(modelID);
+                return Fail(api, WIFC_ERROR_PARSE, "the data could not be tokenized as STEP");
+            }
+            // As the JS API, a file without a FILE_SCHEMA header is not an IFC model.
+            if (loader->GetHeaderLinesWithType(webifc::schema::FILE_SCHEMA).empty())
+            {
+                api->manager.CloseModel(modelID);
+                return Fail(api, WIFC_ERROR_PARSE, "no FILE_SCHEMA header: not an IFC model");
+            }
+            *out_model_id = modelID;
+            return WIFC_OK;
+        }
+    }
+    
+    wifc_status CopyIds(wifc_api *api, const std::vector<uint32_t> &ids, uint32_t *out_ids, size_t capacity, size_t *out_count)
+    {
+        *out_count = ids.size();
+        if (out_ids == nullptr || capacity < ids.size())
+        {
+            if (ids.empty()) return WIFC_OK;
+            return Fail(api, WIFC_ERROR_BUFFER_TOO_SMALL, std::to_string(ids.size()) + " IDs do not fit in a buffer of " + std::to_string(capacity));
+        }
+        std::copy(ids.begin(), ids.end(), out_ids);
+        return WIFC_OK;
+    }
 }
 
 extern "C" {
@@ -316,55 +379,45 @@ wifc_status wifc_model_open_buffer(wifc_api *api, const uint8_t *data, size_t si
 {
     if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
     return Guard(api, [&] {
-        if (out_model_id == nullptr || (data == nullptr && size > 0)) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "data and out_model_id are required");
-        webifc::manager::LoaderSettings ls;
-        if (settings != nullptr)
-        {
-            if (settings->struct_size < sizeof(uint32_t)) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "settings->struct_size is too small");
-            // Fields are read only if the caller's struct is large enough to hold them.
-            if (Has(settings, &settings->coordinate_to_origin)) ls.COORDINATE_TO_ORIGIN = settings->coordinate_to_origin != 0;
-            if (Has(settings, &settings->circle_segments))
-            {
-                if (settings->circle_segments < 3 || settings->circle_segments > 0xFFFF) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "circle_segments must be 3..65535");
-                ls.CIRCLE_SEGMENTS = static_cast<uint16_t>(settings->circle_segments);
-            }
-            if (Has(settings, &settings->tape_size))
-            {
-                if (settings->tape_size == 0) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "tape_size must not be 0");
-                ls.TAPE_SIZE = settings->tape_size;
-            }
-            if (Has(settings, &settings->memory_limit)) ls.MEMORY_LIMIT = static_cast<uint32_t>(std::min<uint64_t>(settings->memory_limit, 0xFFFFFFFFu));
-            if (Has(settings, &settings->linewriter_buffer)) ls.LINEWRITER_BUFFER = static_cast<uint16_t>(std::min<uint32_t>(settings->linewriter_buffer, 0xFFFF));
-            if (Has(settings, &settings->tolerance_plane_intersection)) ls.TOLERANCE_PLANE_INTERSECTION = settings->tolerance_plane_intersection;
-            if (Has(settings, &settings->tolerance_plane_deviation)) ls.TOLERANCE_PLANE_DEVIATION = settings->tolerance_plane_deviation;
-            if (Has(settings, &settings->tolerance_back_deviation_distance)) ls.TOLERANCE_BACK_DEVIATION_DISTANCE = settings->tolerance_back_deviation_distance;
-            if (Has(settings, &settings->tolerance_inside_outside_perimeter)) ls.TOLERANCE_INSIDE_OUTSIDE_PERIMETER = settings->tolerance_inside_outside_perimeter;
-            if (Has(settings, &settings->tolerance_scalar_equality)) ls.TOLERANCE_SCALAR_EQUALITY = settings->tolerance_scalar_equality;
-            if (Has(settings, &settings->plane_refit_iterations)) ls.PLANE_REFIT_ITERATIONS = static_cast<uint16_t>(std::min<uint32_t>(settings->plane_refit_iterations, 0xFFFF));
-            if (Has(settings, &settings->boolean_union_threshold)) ls.BOOLEAN_UNION_THRESHOLD = static_cast<uint16_t>(std::min<uint32_t>(settings->boolean_union_threshold, 0xFFFF));
-            if (Has(settings, &settings->export_polylines)) ls.EXPORT_POLYLINES = settings->export_polylines != 0;
-        }
-        const uint32_t modelID = api->manager.CreateModel(ls);
-        const auto source = [data, size](char *dest, size_t sourceOffset, size_t destSize) -> uint32_t {
+        if (data == nullptr && size > 0) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "data is required");
+        return OpenSource(api, [data, size](char *dest, size_t sourceOffset, size_t destSize) -> uint32_t {
             if (sourceOffset >= size) return 0;
             const size_t n = std::min(destSize, size - sourceOffset);
             std::memcpy(dest, data + sourceOffset, n);
             return static_cast<uint32_t>(n);
-        };
-        auto *loader = api->manager.GetIfcLoader(modelID);
-        if (!loader->LoadFile(source))
-        {
-            api->manager.CloseModel(modelID);
-            return Fail(api, WIFC_ERROR_PARSE, "the data could not be tokenized as STEP");
-        }
-        // As the JS API, a file without a FILE_SCHEMA header is not an IFC model.
-        if (loader->GetHeaderLinesWithType(webifc::schema::FILE_SCHEMA).empty())
-        {
-            api->manager.CloseModel(modelID);
-            return Fail(api, WIFC_ERROR_PARSE, "no FILE_SCHEMA header: not an IFC model");
-        }
-        *out_model_id = modelID;
-        return WIFC_OK;
+        }, settings, out_model_id);
+    });
+}
+
+wifc_status wifc_model_open_callback(wifc_api *api, wifc_read_callback read, void *user_data, const wifc_settings *settings, uint32_t *out_model_id)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (read == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "read is required");
+        return OpenSource(api, [read, user_data](char *dest, size_t sourceOffset, size_t destSize) -> uint32_t {
+            const size_t n = read(user_data, reinterpret_cast<uint8_t *>(dest), sourceOffset, destSize);
+            return static_cast<uint32_t>(std::min(n, destSize));
+        }, settings, out_model_id);
+    });
+}
+
+wifc_status wifc_model_line_ids(wifc_api *api, uint32_t model_id, uint32_t *out_ids, size_t capacity, size_t *out_count)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_count == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_count is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        return CopyIds(api, api->manager.GetIfcLoader(model_id)->GetAllLines(), out_ids, capacity, out_count);
+    });
+}
+
+wifc_status wifc_model_line_ids_of_type(wifc_api *api, uint32_t model_id, uint32_t type, uint32_t *out_ids, size_t capacity, size_t *out_count)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_count == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_count is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        return CopyIds(api, api->manager.GetIfcLoader(model_id)->GetExpressIDsWithType(type), out_ids, capacity, out_count);
     });
 }
 

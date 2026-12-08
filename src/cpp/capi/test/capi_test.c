@@ -9,7 +9,9 @@
  *   "L <id>"   -> LINE <id> <type> <arguments in a canonical text form, the shape of the JS API's raw line data>
  *   "H <type>" -> HEADER <type> <arguments>
  *   "P <id>"   -> MESH <id> <geometries> <hash of the product's meshes>
- *   "T <type>" (all of them) -> TYPES <products> <hash of the meshes streamed for those types>
+ *   "T <type>" (all of them) -> TYPES <products> <hash of the meshes streamed for those types>,
+ *                                and TYPEIDS <type> <count> <hash of the IDs of that type>
+ * It always prints IDS <count> <hash of all line IDs> after the summary.
  * Usage: web-ifc-capi-test <file.ifc> [request file]   (exit code 0 on success) */
 
 #include <stdio.h>
@@ -59,6 +61,45 @@ static int on_mesh(uint32_t product, const wifc_placed_geometry *geometries, siz
         if (g->vertex_count) fnv(s, g->vertices, g->vertex_count * 6 * sizeof(float));
         if (g->index_count) fnv(s, g->indices, g->index_count * sizeof(uint32_t));
     }
+    return 0;
+}
+
+typedef struct source
+{
+    const unsigned char *data;
+    size_t size;
+    unsigned long reads;
+} source;
+
+static size_t read_source(void *user, uint8_t *dest, size_t offset, size_t size)
+{
+    source *src = (source *)user;
+    size_t n;
+    src->reads++;
+    if (offset >= src->size) return 0;
+    n = src->size - offset < size ? src->size - offset : size;
+    memcpy(dest, src->data + offset, n);
+    return n;
+}
+
+/* Prints the count and hash of the IDs given by the two-call pattern (size first, then the IDs). */
+static int print_ids(wifc_api *api, uint32_t model, int of_type, uint32_t type)
+{
+    size_t count = 0, again = 0;
+    uint32_t *ids;
+    stats s;
+    wifc_status st = of_type ? wifc_model_line_ids_of_type(api, model, type, NULL, 0, &count)
+                             : wifc_model_line_ids(api, model, NULL, 0, &count);
+    if (st != (count ? WIFC_ERROR_BUFFER_TOO_SMALL : WIFC_OK)) { fprintf(stderr, "size query returned %d\n", (int)st); return 1; }
+    ids = (uint32_t *)malloc((count ? count : 1) * sizeof(uint32_t));
+    st = of_type ? wifc_model_line_ids_of_type(api, model, type, ids, count, &again)
+                 : wifc_model_line_ids(api, model, ids, count, &again);
+    if (st != WIFC_OK || again != count) { free(ids); return 1; }
+    stats_init(&s);
+    fnv(&s, ids, count * sizeof(uint32_t));
+    if (of_type) printf("TYPEIDS %u %lu %016llx\n", type, (unsigned long)count, s.hash);
+    else printf("IDS %lu %016llx\n", (unsigned long)count, s.hash);
+    free(ids);
     return 0;
 }
 
@@ -159,7 +200,10 @@ int main(int argc, char **argv)
     char kind;
     unsigned long value;
     uint32_t types[64];
-    size_t ntypes = 0;
+    size_t ntypes = 0, i;
+    source src;
+    uint32_t model2 = 0;
+    unsigned long long full_hash;
 
     if (argc < 2) { fprintf(stderr, "usage: %s file.ifc [request file]\n", argv[0]); return 2; }
     f = fopen(argv[1], "rb");
@@ -190,7 +234,6 @@ int main(int argc, char **argv)
     wifc_settings_default(&settings);
     CHECK(wifc_model_open_buffer(api, data, (size_t)size, &settings, &model), WIFC_OK);
     if (wifc_last_error(api)[0] != 0) return 1;
-    free(data); /* the buffer is only read during the call */
     CHECK(wifc_model_line_count(api, model, &lines), WIFC_OK);
     CHECK(wifc_model_line_type(api, model, 1, &type), WIFC_OK);
     CHECK(wifc_model_line_type(api, model, 0xFFFFFFF0u, &missing), WIFC_OK);
@@ -207,6 +250,17 @@ int main(int argc, char **argv)
     CHECK(wifc_model_stream_meshes(api, model, on_mesh, &s), WIFC_OK);
     printf("{\"lines\":%u,\"type\":%u,\"products\":%lu,\"geometries\":%lu,\"triangles\":%llu,\"hash\":\"%016llx\"}\n",
            lines, type, s.products, s.geometries, s.triangles, s.hash);
+    full_hash = s.hash;
+    if (print_ids(api, model, 0, 0)) return 1;
+
+    /* the same file through a read callback gives the same meshes */
+    src.data = data; src.size = (size_t)size; src.reads = 0;
+    CHECK(wifc_model_open_callback(api, NULL, NULL, NULL, &model2), WIFC_ERROR_INVALID_ARGUMENT);
+    CHECK(wifc_model_open_callback(api, read_source, &src, NULL, &model2), WIFC_OK);
+    stats_init(&s);
+    CHECK(wifc_model_stream_meshes(api, model2, on_mesh, &s), WIFC_OK);
+    if (s.hash != full_hash || src.reads == 0) { fprintf(stderr, "callback open differs\n"); return 1; }
+    CHECK(wifc_model_close(api, model2), WIFC_OK);
 
     if (argc > 2)
     {
@@ -237,6 +291,8 @@ int main(int argc, char **argv)
             }
         }
         fclose(req);
+        for (i = 0; i < ntypes; i++)
+            if (print_ids(api, model, 1, types[i])) return 1;
         if (ntypes)
         {
             stats_init(&s);
@@ -253,5 +309,6 @@ int main(int argc, char **argv)
     CHECK(wifc_line_free(line), WIFC_OK);
     CHECK(wifc_model_close(api, model), WIFC_ERROR_INVALID_MODEL);
     CHECK(wifc_api_destroy(api), WIFC_OK);
+    free(data); /* the source may be freed once its models are closed */
     return 0;
 }

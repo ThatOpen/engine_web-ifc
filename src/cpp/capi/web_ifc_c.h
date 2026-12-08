@@ -11,8 +11,11 @@
  * Ownership:
  * - wifc_api is an opaque handle created by wifc_api_create and released by wifc_api_destroy, which also closes
  *   any model still open in it.
- * - Buffers passed IN (the IFC file) are only read during the call; the caller keeps ownership and may free them
- *   as soon as the call returns.
+ * - The source of a model (the buffer given to wifc_model_open_buffer, or the callback and user data given to
+ *   wifc_model_open_callback) stays owned by the caller and must remain valid until the model is closed: the
+ *   loader reads it again when token chunks are dropped and reloaded (see wifc_settings.memory_limit).
+ * - Other buffers passed IN are only read during the call.
+ * - Arrays of IDs are written to a buffer provided by the caller (see wifc_model_line_ids).
  * - Buffers passed OUT to a callback (vertices, indices, the wifc_placed_geometry array) are owned by the library
  *   and valid only until the callback returns. Copy what you need to keep.
  * - A wifc_line returned by wifc_model_get_line / wifc_model_get_header_line is owned by the caller and released
@@ -22,6 +25,10 @@
  *
  * Threading: one wifc_api may be used by one thread at a time. Do not call into the same wifc_api from a
  * callback.
+ *
+ * Not provided: the JS API's boolean reserve (SetBooleanFallback / UseBundledBooleanReserve). It is a JS function
+ * called from wasm; booleans through this API always use web-ifc's own kernel, so its meshes equal the JS API's
+ * with the reserve off.
  *
  * Compatibility: structs passed in carry their own size (struct_size) so fields can be appended later; enum values
  * are never reused. WIFC_ABI_VERSION changes when an existing declaration changes incompatibly.
@@ -58,7 +65,8 @@ typedef enum wifc_status
     WIFC_ERROR_OUT_OF_MEMORY = 4,
     WIFC_ERROR_INTERNAL = 5,         /* an unexpected failure inside web-ifc */
     WIFC_ERROR_ABORTED = 6,          /* the callback asked to stop */
-    WIFC_ERROR_NOT_FOUND = 7         /* no line with this express ID or header type */
+    WIFC_ERROR_NOT_FOUND = 7,        /* no line with this express ID or header type */
+    WIFC_ERROR_BUFFER_TOO_SMALL = 8  /* the caller's buffer is too small; the required size has been written */
 } wifc_status;
 
 typedef struct wifc_api wifc_api;
@@ -138,13 +146,30 @@ WIFC_API void wifc_settings_default(wifc_settings *settings);
 WIFC_API wifc_status wifc_api_create(wifc_api **out_api);
 WIFC_API wifc_status wifc_api_destroy(wifc_api *api);
 
-/* Opens a model from an IFC (STEP) file in memory. */
+/* Opens a model from an IFC (STEP) file in memory. The buffer must stay valid until the model is closed. */
 WIFC_API wifc_status wifc_model_open_buffer(wifc_api *api, const uint8_t *data, size_t size,
                                             const wifc_settings *settings, uint32_t *out_model_id);
+
+/* Reads up to `size` bytes of the source starting at byte `offset` into `dest`, and returns the number of bytes
+ * read (0 at or past the end). It may be called for any offset, in any order, also after the open call has
+ * returned and until the model is closed. */
+typedef size_t (*wifc_read_callback)(void *user_data, uint8_t *dest, size_t offset, size_t size);
+
+/* Opens a model from a source read through a callback (for example a file read on demand). */
+WIFC_API wifc_status wifc_model_open_callback(wifc_api *api, wifc_read_callback read, void *user_data,
+                                              const wifc_settings *settings, uint32_t *out_model_id);
 WIFC_API wifc_status wifc_model_close(wifc_api *api, uint32_t model_id);
 
 /* Number of lines (entities) in the model, header excluded. */
 WIFC_API wifc_status wifc_model_line_count(wifc_api *api, uint32_t model_id, uint32_t *out_count);
+/* Express IDs of all lines, in the order of the JS API's GetAllLines. `out_count` always receives the number of
+ * IDs; if it exceeds `capacity` (or `out_ids` is NULL), nothing is written and WIFC_ERROR_BUFFER_TOO_SMALL is
+ * returned, so a first call with capacity 0 gives the size to allocate. */
+WIFC_API wifc_status wifc_model_line_ids(wifc_api *api, uint32_t model_id, uint32_t *out_ids, size_t capacity,
+                                         size_t *out_count);
+/* Express IDs of the lines of one IFC type, in the order of the JS API's GetLineIDsWithType. Same buffer rules. */
+WIFC_API wifc_status wifc_model_line_ids_of_type(wifc_api *api, uint32_t model_id, uint32_t type, uint32_t *out_ids,
+                                                 size_t capacity, size_t *out_count);
 /* IFC type code (the CRC32 of the upper-case entity name, as in the JS API) of a line; 0 if it does not exist. */
 WIFC_API wifc_status wifc_model_line_type(wifc_api *api, uint32_t model_id, uint32_t express_id, uint32_t *out_type);
 
