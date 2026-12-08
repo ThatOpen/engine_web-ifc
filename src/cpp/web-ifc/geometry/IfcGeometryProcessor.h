@@ -64,6 +64,10 @@ namespace webifc::geometry
     std::array<double, 16> GetFlatCoordinationMatrix() const;
     glm::dmat4 GetCoordinationMatrix() const;
     void Clear(bool keepMappedRepresentations = false);
+    // Changes the number of segments of circles and arcs for the geometry built from now on. Geometry built with the
+    // previous value is dropped from the caches, so a geometry ID always refers to geometry of one setting.
+    void SetCircleSegments(uint16_t circleSegments);
+    uint16_t GetCircleSegments() const { return _settings._circleSegments; }
     IfcGeometryProcessor *Clone(const webifc::parsing::IfcLoader &loader) const;
     // For an alternative geometry engine: representation items whose geometry it supplies itself.
     // They come back placed and coloured as usual, with an empty geometry and an identity item

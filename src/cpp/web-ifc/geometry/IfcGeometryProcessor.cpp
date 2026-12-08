@@ -226,6 +226,14 @@ namespace webifc::geometry
         _cache.Clear();
     }
 
+    void IfcGeometryProcessor::SetCircleSegments(uint16_t circleSegments)
+    {
+        if (circleSegments == _settings._circleSegments) return;
+        _settings._circleSegments = circleSegments;
+        _geometryLoader.SetCircleSegments(circleSegments);
+        Clear();
+    }
+
     std::array<double, 16> IfcGeometryProcessor::GetFlatCoordinationMatrix() const
     {
         std::array<double, 16> flatTransformation;

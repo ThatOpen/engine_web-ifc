@@ -1456,6 +1456,27 @@ export class IfcAPI {
   }
 
   /**
+   * Changes the number of segments used for circles and arcs (CIRCLE_SEGMENTS of OpenModel) for the geometry built
+   * from now on. Geometry already built with the previous value is dropped from the caches, so it is rebuilt on its
+   * next request. To tessellate some elements more or less finely, stream them in separate calls, for example:
+   * SetCircleSegments(model, 32); StreamAllMeshesWithTypes(model, [IFCPIPESEGMENT], cb); SetCircleSegments(model, 12); ...
+   * @param modelID model ID
+   * @param segments number of segments (at least 3)
+   */
+  SetCircleSegments(modelID: number, segments: number): void {
+    this.wasmModule.SetCircleSegments(modelID, segments);
+  }
+
+  /**
+   * The number of segments currently used for circles and arcs (see SetCircleSegments)
+   * @param modelID model ID
+   * @returns the number of segments, or 0 if the model is not open
+   */
+  GetCircleSegments(modelID: number): number {
+    return this.wasmModule.GetCircleSegments(modelID);
+  }
+
+  /**
    * Get the coordination matrix
    * @param modelID model ID
    * @returns flat 4x4 matrix as array[16]

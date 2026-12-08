@@ -474,6 +474,17 @@ std::vector<webifc::geometry::IfcAlignment> GetAllAlignments(uint32_t modelID)
     return alignments;
 }
 
+void SetCircleSegments(uint32_t modelID, uint32_t circleSegments)
+{
+    if (manager.IsModelOpen(modelID))
+        manager.GetGeometryProcessor(modelID)->SetCircleSegments(static_cast<uint16_t>(std::clamp<uint32_t>(circleSegments, 3, 0xFFFF)));
+}
+
+uint32_t GetCircleSegments(uint32_t modelID)
+{
+    return manager.IsModelOpen(modelID) ? manager.GetGeometryProcessor(modelID)->GetCircleSegments() : 0;
+}
+
 void SetGeometryTransformation(uint32_t modelID, std::array<double, 16> m)
 {
     if (manager.IsModelOpen(modelID))
@@ -1554,6 +1565,8 @@ EMSCRIPTEN_BINDINGS(my_module)
     emscripten::function("GetInversePropertyForItem", &GetInversePropertyForItem);
     emscripten::function("GetAllLines", &GetAllLines);
     emscripten::function("SetGeometryTransformation", &SetGeometryTransformation);
+    emscripten::function("SetCircleSegments", &SetCircleSegments);
+    emscripten::function("GetCircleSegments", &GetCircleSegments);
     emscripten::function("SetLogLevel", &SetLogLevel);
     emscripten::function("GetNameFromTypeCode", &GetNameFromTypeCode);
     emscripten::function("GetTypeCodeFromName", &GetTypeCodeFromName);
