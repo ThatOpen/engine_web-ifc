@@ -32,6 +32,16 @@ namespace webifc::parsing
   bool IfcTokenStream::SetTokenSource(const std::function<uint32_t(char *, size_t, size_t)> &requestData, bool fromStream)
   {
       _fileStream = new IfcFileStream(requestData,_chunkSize,fromStream);
+      // Size the token chunks to the source when it is smaller than a chunk: tokens take about as many bytes as
+      // the text, so the source size plus a quarter, rounded up to CHUNK_ROUNDING, holds a small file in one chunk
+      // instead of allocating the full chunk size. Sources of about 0.8 chunk or more keep the configured size.
+      // A file whose tokens still exceed this continues in further chunks of the same size, as large files do.
+      const size_t fileSize = _fileStream->GetFileSize();
+      if (fileSize > 0)
+      {
+        const size_t wanted = ((fileSize + fileSize / 4 + CHUNK_ROUNDING - 1) / CHUNK_ROUNDING) * CHUNK_ROUNDING;
+        _chunkSize = std::min(_chunkSize, wanted);
+      }
       size_t tokenOffset=0;
       while (!_fileStream->IsAtEnd())
       {

@@ -9,14 +9,19 @@
    IfcTokenStream::IfcFileStream::IfcFileStream(const std::function<uint32_t(char *, size_t, size_t)> &requestData, uint32_t size, bool fromStream) : _dataSource(requestData), _size(size), _fromStream(fromStream)
    {
       if (!fromStream) {
-        char * countBuffer = new char[_size];
+        // The counting pass reads the source in pieces of at most COUNT_BUFFER_SIZE, and measures its size.
+        const size_t countBufferSize = std::min<size_t>(_size, COUNT_BUFFER_SIZE);
+        char * countBuffer = new char[countBufferSize];
         size_t countSize = 0;
         size_t startCountRef =0;
-        while ((countSize = _dataSource(countBuffer, startCountRef, _size)) != 0) {
+        while ((countSize = _dataSource(countBuffer, startCountRef, countBufferSize)) != 0) {
           for (size_t i=0; i < countSize;i++) if (countBuffer[i]=='\n') noLines++;
             startCountRef+=countSize;
         }
         delete[] countBuffer;
+        fileSize = startCountRef;
+        // No need for a read buffer larger than the whole source
+        if (fileSize > 0 && fileSize < _size) _size = fileSize;
       }
       _buffer = nullptr;
       load();
