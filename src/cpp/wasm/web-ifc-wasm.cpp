@@ -452,12 +452,16 @@ std::vector<webifc::geometry::IfcAlignment> GetAllAlignments(uint32_t modelID)
         webifc::geometry::IfcAlignment alignment = alignments[i];
         std::vector<glm::dvec3> pointsH;
         std::vector<glm::dvec3> pointsV;
+        std::vector<std::vector<glm::dvec3>> segmentsH;
+        std::vector<double> lengthsH;
         for (size_t j = 0; j < alignment.Horizontal.curves.size(); j++)
         {
             for (size_t k = 0; k < alignment.Horizontal.curves[j].points.size(); k++)
             {
                 pointsH.push_back(alignment.Horizontal.curves[j].points[k]);
             }
+            segmentsH.push_back(alignment.Horizontal.curves[j].points);
+            lengthsH.push_back(alignment.Horizontal.curves[j].segmentLength);
         }
         for (size_t j = 0; j < alignment.Vertical.curves.size(); j++)
         {
@@ -467,7 +471,7 @@ std::vector<webifc::geometry::IfcAlignment> GetAllAlignments(uint32_t modelID)
             }
         }
         webifc::geometry::IfcCurve curve;
-        curve.points = bimGeometry::Convert2DAlignmentsTo3D(pointsH, pointsV);
+        curve.points = bimGeometry::Convert2DAlignmentsTo3D(pointsH, pointsV, bimGeometry::GetAlignmentStations(segmentsH, lengthsH));
         alignments[i].Absolute.curves.push_back(curve);
     }
 

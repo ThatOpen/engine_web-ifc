@@ -833,6 +833,7 @@ namespace webifc::geometry
       }
       }
 
+      alignmentCurve.segmentLength = SegmentLength;
       break;
     }
     case schema::IFCALIGNMENTVERTICALSEGMENT:
