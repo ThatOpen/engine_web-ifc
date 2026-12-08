@@ -28,6 +28,7 @@ jobs:
       - name: Only wifc_ symbols are exported
         working-directory: ${{github.workspace}}/src/cpp/BuildCApi
         run: |
+          test -f libweb-ifc-c.so
           nm -D --defined-only libweb-ifc-c.so | awk '{print $3}' | grep -v '^wifc_' | grep -v '^_' && exit 1 || true
       - name: Run the C test program
         working-directory: ${{github.workspace}}
