@@ -360,10 +360,17 @@ if(WEB_IFC_C_API)
 			-sEXIT_RUNTIME=1
 		)
 	else()
+		# the static library ends up inside a shared one
+		set_property(TARGET web-ifc-library PROPERTY POSITION_INDEPENDENT_CODE ON)
 		add_library(web-ifc-c SHARED "./capi/web_ifc_c.cpp")
+		param_setter(web-ifc-c)
 		target_link_libraries(web-ifc-c PRIVATE web-ifc-library)
 		target_compile_definitions(web-ifc-c PRIVATE WIFC_BUILD_SHARED)
 		set_target_properties(web-ifc-c PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+		if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+			# keep the symbols of the static web-ifc library (and its dependencies) out of the exported ones
+			target_link_options(web-ifc-c PRIVATE "LINKER:--exclude-libs,ALL")
+		endif()
 		target_include_directories(web-ifc-c PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/capi>)
 		add_executable(web-ifc-capi-test "./capi/test/capi_test.c")
 		target_link_libraries(web-ifc-capi-test PRIVATE web-ifc-c)

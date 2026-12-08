@@ -1,0 +1,36 @@
+name: Web-IFC C API
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'src/cpp/**', '.github/workflows/c-api.yml' ]
+  pull_request:
+    branches: [ main ]
+    paths: [ 'src/cpp/**', '.github/workflows/c-api.yml' ]
+permissions:
+  contents: read
+jobs:
+  C_API_Native:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup Build Environment
+        run: |
+          sudo apt update
+          sudo apt install gcc-13 g++-13
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-13 100 --slave /usr/bin/g++ g++ /usr/bin/g++-13 --slave /usr/bin/gcov gcov /usr/bin/gcov-13
+          sudo update-alternatives --set gcc /usr/bin/gcc-13
+      - name: Build the C API and its test program
+        working-directory: ${{github.workspace}}/src/cpp
+        run: |
+          cmake -B ${{github.workspace}}/src/cpp/BuildCApi -DCMAKE_BUILD_TYPE=Release -DWEB_IFC_C_API=ON
+          cmake --build ${{github.workspace}}/src/cpp/BuildCApi --config Release --target web-ifc-c web-ifc-capi-test
+      - name: Only wifc_ symbols are exported
+        working-directory: ${{github.workspace}}/src/cpp/BuildCApi
+        run: |
+          nm -D --defined-only libweb-ifc-c.so | awk '{print $3}' | grep -v '^wifc_' | grep -v '^_' && exit 1 || true
+      - name: Run the C test program
+        working-directory: ${{github.workspace}}
+        run: |
+          ./src/cpp/BuildCApi/web-ifc-capi-test tests/ifcfiles/public/AC20-FZK-Haus.ifc
+          ./src/cpp/BuildCApi/web-ifc-capi-test tests/ifcfiles/public/dental_clinic.ifc
