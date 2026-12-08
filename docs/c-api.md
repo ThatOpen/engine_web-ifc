@@ -1,4 +1,4 @@
-# web-ifc C API (read-only, opt-in)
+# web-ifc C API (opt-in)
 
 `src/cpp/capi/web_ifc_c.h` is a plain C interface to web-ifc, for languages that bind to C (C, Rust, Zig, Python
 `ctypes`, ...). It uses no C++, STL or glm types. It is **off by default**: nothing about it is built unless you
@@ -46,6 +46,11 @@ node build_capi/web-ifc-capi-test.js tests/ifcfiles/public/AC20-FZK-Haus.ifc
   count (and `WIFC_ERROR_BUFFER_TOO_SMALL` if there are any).
 - **Settings.** Initialise a `wifc_settings` with `wifc_settings_default` and change what you need. `struct_size`
   lets fields be added later without breaking older callers. `NULL` means defaults.
+- **Writing.** `wifc_model_write_line` (create or replace a line under an express ID), `wifc_model_create_line`
+  (next free ID), `wifc_model_delete_line` and `wifc_model_save` (the file comes out in pieces through a callback;
+  each piece is valid only during the call). Values to write use the same `wifc_value` tree that reading returns,
+  so a line can be read, changed and written back; they are only read during the call, and the whole tree is
+  checked first, so a rejected write leaves the model unchanged.
 - **Threads.** A handle may be used by one thread at a time. Do not call into the same handle from a callback.
 - **Not included:** the JS API's boolean reserve. Booleans always use web-ifc's own kernel, so meshes equal the
   JS API's with the reserve off (`SetBooleanFallback(null)`).

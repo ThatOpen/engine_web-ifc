@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 /*
- * web-ifc C API (read-only, first slice).
+ * web-ifc C API.
  *
  * Plain C types only. Every function returns a wifc_status; results are written through out-parameters, which
  * are left untouched when the call fails.
@@ -22,6 +22,8 @@
  *   with wifc_line_free; every wifc_value and string reachable from it stays valid until then, independently of
  *   the model (it may be closed first).
  * - The string returned by wifc_last_error is owned by the wifc_api and valid until the next call on it.
+ * - Values passed to wifc_model_write_line / wifc_model_create_line are only read during the call.
+ * - The data given to a wifc_write_callback by wifc_model_save is valid only during that call.
  *
  * Threading: one wifc_api may be used by one thread at a time. Do not call into the same wifc_api from a
  * callback.
@@ -181,6 +183,27 @@ WIFC_API wifc_status wifc_model_get_header_line(wifc_api *api, uint32_t model_id
 WIFC_API wifc_status wifc_line_get(const wifc_line *line, uint32_t *out_express_id, uint32_t *out_type,
                                    const wifc_value **out_arguments, size_t *out_argument_count);
 WIFC_API wifc_status wifc_line_free(wifc_line *line);
+
+/* ---- writing ----
+ * Lines are written as a tree of wifc_value, the same form wifc_model_get_line returns, so a line can be read,
+ * changed and written back. Only kind and the field of that kind are read: ref (REF), integer (INTEGER), text
+ * (STRING: UTF-8, encoded for STEP on writing; ENUM: the name without dots; BINARY: hexadecimal digits), real or
+ * text (REAL: text, if not NULL, is written as is and must be a number; otherwise real), children (SET, TYPED),
+ * type_code (TYPED). The whole tree is checked before anything is written; on failure the model is unchanged. */
+
+/* Writes line #express_id with an IFC type code and its arguments, replacing the line if it exists. */
+WIFC_API wifc_status wifc_model_write_line(wifc_api *api, uint32_t model_id, uint32_t express_id, uint32_t type,
+                                           const wifc_value *arguments, size_t argument_count);
+/* Writes a new line under the next free express ID (one above the largest), returned in out_express_id. */
+WIFC_API wifc_status wifc_model_create_line(wifc_api *api, uint32_t model_id, uint32_t type, const wifc_value *arguments,
+                                            size_t argument_count, uint32_t *out_express_id);
+/* Removes a line. References to it in other lines are left as they are. */
+WIFC_API wifc_status wifc_model_delete_line(wifc_api *api, uint32_t model_id, uint32_t express_id);
+
+/* Receives a piece of the saved file; the pieces arrive in order. */
+typedef void (*wifc_write_callback)(void *user_data, const uint8_t *data, size_t size);
+/* Saves the model as an IFC (STEP) file through the callback, as the JS API's SaveModel does. */
+WIFC_API wifc_status wifc_model_save(wifc_api *api, uint32_t model_id, wifc_write_callback write, void *user_data);
 
 /* The meshes of one product, as one call of the callback (not called if the product has no geometry). */
 WIFC_API wifc_status wifc_model_get_mesh(wifc_api *api, uint32_t model_id, uint32_t product_express_id,

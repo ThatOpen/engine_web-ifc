@@ -12,6 +12,11 @@
  *   "T <type>" (all of them) -> TYPES <products> <hash of the meshes streamed for those types>,
  *                                and TYPEIDS <type> <count> <hash of the IDs of that type>
  * It always prints IDS <count> <hash of all line IDs> after the summary.
+ * With an output path as third argument, the request file may also hold edits, applied after the above:
+ *   "E <id>"   -> rewrites the line with " edited" appended to each top-level STRING argument: EDITED <id>
+ *   "D <id>"   -> deletes the line: DELETED <id>
+ *   "C <type>" -> creates a line of that type (an IfcCartesianPoint) with coordinates (1.5, -2, 3.25): CREATED <id>
+ * and the model is saved there: SAVED <bytes>.
  * Usage: web-ifc-capi-test <file.ifc> [request file]   (exit code 0 on success) */
 
 #include <stdio.h>
@@ -182,6 +187,26 @@ static void put_list(FILE *out, const wifc_value *values, size_t count, int in_o
     fputs("]", out);
 }
 
+typedef struct out_buffer
+{
+    unsigned char *data;
+    size_t size, capacity;
+} out_buffer;
+
+static void collect(void *user, const uint8_t *data, size_t size)
+{
+    out_buffer *b = (out_buffer *)user;
+    if (b->size + size > b->capacity)
+    {
+        size_t cap = b->capacity ? b->capacity : 65536;
+        while (cap < b->size + size) cap *= 2;
+        b->data = (unsigned char *)realloc(b->data, cap);
+        b->capacity = cap;
+    }
+    memcpy(b->data + b->size, data, size);
+    b->size += size;
+}
+
 #define CHECK(expr, expected) do { wifc_status st_ = (expr); if (st_ != (expected)) { fprintf(stderr, "%s returned %d, expected %d (%s)\n", #expr, (int)st_, (int)(expected), wifc_last_error(api)); return 1; } } while (0)
 
 int main(int argc, char **argv)
@@ -204,6 +229,8 @@ int main(int argc, char **argv)
     source src;
     uint32_t model2 = 0;
     unsigned long long full_hash;
+    unsigned long edits[256][2];
+    size_t nedits = 0;
 
     if (argc < 2) { fprintf(stderr, "usage: %s file.ifc [request file]\n", argv[0]); return 2; }
     f = fopen(argv[1], "rb");
@@ -289,6 +316,12 @@ int main(int argc, char **argv)
             {
                 types[ntypes++] = (uint32_t)value;
             }
+            else if ((kind == 'E' || kind == 'D' || kind == 'C') && nedits < 256)
+            {
+                edits[nedits][0] = (unsigned long)kind;
+                edits[nedits][1] = value;
+                nedits++;
+            }
         }
         fclose(req);
         for (i = 0; i < ntypes; i++)
@@ -299,6 +332,80 @@ int main(int argc, char **argv)
             CHECK(wifc_model_stream_meshes_of_types(api, model, types, ntypes, on_mesh, &s), WIFC_OK);
             printf("TYPES %lu %016llx\n", s.products, s.hash);
         }
+    }
+
+    if (argc > 3)
+    {
+        wifc_value bad;
+        out_buffer saved = {NULL, 0, 0};
+        /* writing errors leave the model unchanged */
+        memset(&bad, 0, sizeof(bad));
+        bad.kind = WIFC_VALUE_ENUM;
+        bad.text = "NOT AN ENUM";
+        bad.text_length = strlen(bad.text);
+        CHECK(wifc_model_write_line(api, model, 1, 12345u, NULL, 0), WIFC_ERROR_INVALID_ARGUMENT);
+        CHECK(wifc_model_write_line(api, model, 1, type, &bad, 1), WIFC_ERROR_INVALID_ARGUMENT);
+        if (strstr(wifc_last_error(api), "ENUM") == NULL) return 1;
+        CHECK(wifc_model_delete_line(api, model, 0xFFFFFFF0u), WIFC_ERROR_NOT_FOUND);
+        CHECK(wifc_model_save(api, model, NULL, NULL), WIFC_ERROR_INVALID_ARGUMENT);
+
+        for (i = 0; i < nedits; i++)
+        {
+            const char kindEdit = (char)edits[i][0];
+            const uint32_t target = (uint32_t)edits[i][1];
+            if (kindEdit == 'E')
+            {
+                wifc_value *copy;
+                char **texts;
+                size_t k;
+                CHECK(wifc_model_get_line(api, model, target, &line), WIFC_OK);
+                CHECK(wifc_line_get(line, &id, &ltype, &args, &nargs), WIFC_OK);
+                copy = (wifc_value *)malloc((nargs ? nargs : 1) * sizeof(wifc_value));
+                texts = (char **)calloc(nargs ? nargs : 1, sizeof(char *));
+                for (k = 0; k < nargs; k++)
+                {
+                    copy[k] = args[k]; /* children still point into the line, which is alive until freed */
+                    if (args[k].kind == WIFC_VALUE_STRING)
+                    {
+                        texts[k] = (char *)malloc(args[k].text_length + 8);
+                        memcpy(texts[k], args[k].text, args[k].text_length);
+                        memcpy(texts[k] + args[k].text_length, " edited", 8);
+                        copy[k].text = texts[k];
+                        copy[k].text_length = args[k].text_length + 7;
+                    }
+                }
+                CHECK(wifc_model_write_line(api, model, target, ltype, copy, nargs), WIFC_OK);
+                for (k = 0; k < nargs; k++) free(texts[k]);
+                free(texts);
+                free(copy);
+                CHECK(wifc_line_free(line), WIFC_OK);
+                printf("EDITED %u\n", target);
+            }
+            else if (kindEdit == 'D')
+            {
+                CHECK(wifc_model_delete_line(api, model, target), WIFC_OK);
+                printf("DELETED %u\n", target);
+            }
+            else
+            {
+                wifc_value coords[3], list;
+                uint32_t created = 0;
+                memset(coords, 0, sizeof(coords));
+                memset(&list, 0, sizeof(list));
+                coords[0].kind = WIFC_VALUE_REAL; coords[0].real = 1.5;
+                coords[1].kind = WIFC_VALUE_REAL; coords[1].real = -2;
+                coords[2].kind = WIFC_VALUE_REAL; coords[2].text = "3.25"; coords[2].text_length = 4;
+                list.kind = WIFC_VALUE_SET; list.children = coords; list.child_count = 3;
+                CHECK(wifc_model_create_line(api, model, target, &list, 1, &created), WIFC_OK);
+                printf("CREATED %u\n", created);
+            }
+        }
+        CHECK(wifc_model_save(api, model, collect, &saved), WIFC_OK);
+        f = fopen(argv[3], "wb");
+        if (!f || fwrite(saved.data, 1, saved.size, f) != saved.size) { fprintf(stderr, "cannot write %s\n", argv[3]); return 2; }
+        fclose(f);
+        printf("SAVED %lu\n", (unsigned long)saved.size);
+        free(saved.data);
     }
 
     /* a line stays readable after its model is closed */

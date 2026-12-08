@@ -19,6 +19,15 @@
 #include "../web-ifc/geometry/IfcGeometryProcessor.h"
 #include "../web-ifc/parsing/IfcLoader.h"
 #include "../web-ifc/schema/IfcSchemaManager.h"
+#include "../web-ifc/parsing/StepBinary.h"
+#include <cctype>
+#include <limits>
+#include <sstream>
+
+namespace webifc::parsing
+{
+    void p21encode(std::string_view input, std::ostringstream &output);
+}
 
 struct wifc_api
 {
@@ -296,6 +305,163 @@ namespace
         }
     }
     
+    // ---- writing: check a value tree, then push it to the token tape as the wasm binding's WriteLine does ----
+
+    bool IsKnownType(const webifc::schema::IfcSchemaManager &schema, uint32_t typeCode)
+    {
+        return schema.IfcTypeCodeToType(typeCode) != "<web-ifc-type-unknown>";
+    }
+
+    bool IsNumberText(const char *text, size_t length)
+    {
+        if (text == nullptr || length == 0) return false;
+        std::string copy(text, length);
+        char *end = nullptr;
+        std::strtod(copy.c_str(), &end);
+        return end == copy.c_str() + copy.size();
+    }
+
+    std::string EncodeString(const wifc_value &v)
+    {
+        std::ostringstream encoded;
+        webifc::parsing::p21encode(std::string_view(v.text, v.text_length), encoded);
+        return encoded.str();
+    }
+
+    // Returns an empty string if the values can be written, the reason otherwise.
+    std::string CheckValues(const webifc::schema::IfcSchemaManager &schema, const wifc_value *values, size_t count, int depth)
+    {
+        if (count > 0 && values == nullptr) return "a list of values is NULL";
+        if (depth > 64) return "values nested deeper than 64 levels";
+        for (size_t i = 0; i < count; i++)
+        {
+            const wifc_value &v = values[i];
+            switch (v.kind)
+            {
+            case WIFC_VALUE_EMPTY:
+            case WIFC_VALUE_DERIVED:
+            case WIFC_VALUE_REF:
+            case WIFC_VALUE_INTEGER:
+                break;
+            case WIFC_VALUE_STRING:
+                if (v.text == nullptr && v.text_length > 0) return "a STRING value has no text";
+                if (v.text != nullptr && EncodeString(v).size() > std::numeric_limits<uint16_t>::max()) return "a STRING value is too long";
+                break;
+            case WIFC_VALUE_ENUM:
+                if (v.text == nullptr || v.text_length == 0 || v.text_length > std::numeric_limits<uint16_t>::max()) return "an ENUM value has no name";
+                for (size_t k = 0; k < v.text_length; k++)
+                    if (!std::isalnum(static_cast<unsigned char>(v.text[k])) && v.text[k] != '_') return "an ENUM name may only contain letters, digits and _";
+                break;
+            case WIFC_VALUE_REAL:
+                if (v.text != nullptr && (!IsNumberText(v.text, v.text_length) || v.text_length > std::numeric_limits<uint16_t>::max())) return "a REAL text is not a number";
+                if (v.text == nullptr && !std::isfinite(v.real)) return "a REAL value is not finite";
+                break;
+            case WIFC_VALUE_BINARY:
+                if (v.text == nullptr || !webifc::parsing::IsValidStepBinary(std::string_view(v.text, v.text_length))) return "a BINARY value is not valid STEP binary";
+                break;
+            case WIFC_VALUE_TYPED:
+                if (!IsKnownType(schema, v.type_code)) return "unknown type code " + std::to_string(v.type_code);
+                [[fallthrough]];
+            case WIFC_VALUE_SET:
+            {
+                auto reason = CheckValues(schema, v.children, v.child_count, depth + 1);
+                if (!reason.empty()) return reason;
+                break;
+            }
+            default:
+                return "unknown value kind " + std::to_string(v.kind);
+            }
+        }
+        return "";
+    }
+
+    void PushText(webifc::parsing::IfcLoader &loader, const std::string &text)
+    {
+        loader.Push<uint16_t>(static_cast<uint16_t>(text.size()));
+        loader.Push((void *)text.data(), text.size());
+    }
+
+    void PushValues(webifc::parsing::IfcLoader &loader, const webifc::schema::IfcSchemaManager &schema, const wifc_value *values, size_t count)
+    {
+        using webifc::parsing::IfcTokenType;
+        loader.Push<uint8_t>(IfcTokenType::SET_BEGIN);
+        for (size_t i = 0; i < count; i++)
+        {
+            const wifc_value &v = values[i];
+            switch (v.kind)
+            {
+            case WIFC_VALUE_EMPTY: loader.Push<uint8_t>(IfcTokenType::EMPTY); break;
+            case WIFC_VALUE_DERIVED: loader.Push<uint8_t>(IfcTokenType::UNKNOWN); break;
+            case WIFC_VALUE_REF:
+                loader.Push<uint8_t>(IfcTokenType::REF);
+                loader.Push<uint32_t>(v.ref);
+                break;
+            case WIFC_VALUE_INTEGER:
+                loader.Push<uint8_t>(IfcTokenType::INTEGER);
+                loader.PushInt(v.integer);
+                break;
+            case WIFC_VALUE_REAL:
+                loader.Push<uint8_t>(IfcTokenType::REAL);
+                if (v.text != nullptr) PushText(loader, std::string(v.text, v.text_length));
+                else loader.PushDouble(v.real);
+                break;
+            case WIFC_VALUE_STRING:
+                loader.Push<uint8_t>(IfcTokenType::STRING);
+                PushText(loader, v.text ? EncodeString(v) : std::string());
+                break;
+            case WIFC_VALUE_ENUM:
+                loader.Push<uint8_t>(IfcTokenType::ENUM);
+                PushText(loader, std::string(v.text, v.text_length));
+                break;
+            case WIFC_VALUE_BINARY:
+            {
+                std::string digits(v.text, v.text_length);
+                std::transform(digits.begin(), digits.end(), digits.begin(), webifc::parsing::CanonicalBinaryDigit);
+                loader.Push<uint8_t>(IfcTokenType::BINARY);
+                loader.Push<webifc::parsing::BinaryLength>(static_cast<webifc::parsing::BinaryLength>(digits.size()));
+                loader.Push((void *)digits.data(), digits.size());
+                break;
+            }
+            case WIFC_VALUE_TYPED:
+            {
+                std::string name = schema.IfcTypeCodeToType(v.type_code);
+                std::transform(name.begin(), name.end(), name.begin(), ::toupper);
+                loader.Push<uint8_t>(IfcTokenType::LABEL);
+                PushText(loader, name);
+                PushValues(loader, schema, v.children, v.child_count);
+                break;
+            }
+            case WIFC_VALUE_SET:
+                PushValues(loader, schema, v.children, v.child_count);
+                break;
+            default:
+                break;
+            }
+        }
+        loader.Push<uint8_t>(IfcTokenType::SET_END);
+    }
+
+    wifc_status WriteLine(wifc_api *api, uint32_t model_id, uint32_t express_id, uint32_t type, const wifc_value *arguments, size_t argument_count)
+    {
+        const auto &schema = api->manager.GetSchemaManager();
+        if (express_id == 0) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "express ID 0 is not valid");
+        if (!IsKnownType(schema, type)) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "unknown type code " + std::to_string(type));
+        const std::string reason = CheckValues(schema, arguments, argument_count, 0);
+        if (!reason.empty()) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, reason);
+        auto &loader = *api->manager.GetIfcLoader(model_id);
+        const uint32_t start = static_cast<uint32_t>(loader.GetTotalSize());
+        loader.Push<uint8_t>(webifc::parsing::IfcTokenType::REF);
+        loader.Push<uint32_t>(express_id);
+        std::string name = schema.IfcTypeCodeToType(type);
+        std::transform(name.begin(), name.end(), name.begin(), ::toupper);
+        loader.Push<uint8_t>(webifc::parsing::IfcTokenType::LABEL);
+        PushText(loader, name);
+        PushValues(loader, schema, arguments, argument_count);
+        loader.Push<uint8_t>(webifc::parsing::IfcTokenType::LINE_END);
+        loader.UpdateLineTape(express_id, type, start);
+        return WIFC_OK;
+    }
+
     wifc_status CopyIds(wifc_api *api, const std::vector<uint32_t> &ids, uint32_t *out_ids, size_t capacity, size_t *out_count)
     {
         *out_count = ids.size();
@@ -545,4 +711,51 @@ wifc_status wifc_model_stream_meshes(wifc_api *api, uint32_t model_id, wifc_mesh
     });
 }
 
+wifc_status wifc_model_write_line(wifc_api *api, uint32_t model_id, uint32_t express_id, uint32_t type, const wifc_value *arguments, size_t argument_count)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (auto st = CheckModel(api, model_id)) return st;
+        return WriteLine(api, model_id, express_id, type, arguments, argument_count);
+    });
+}
+
+wifc_status wifc_model_create_line(wifc_api *api, uint32_t model_id, uint32_t type, const wifc_value *arguments, size_t argument_count, uint32_t *out_express_id)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_express_id == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_express_id is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        const uint32_t id = api->manager.GetIfcLoader(model_id)->GetMaxExpressId() + 1;
+        if (id == 0) return Fail(api, WIFC_ERROR_INTERNAL, "no express ID left");
+        if (auto st = WriteLine(api, model_id, id, type, arguments, argument_count)) return st;
+        *out_express_id = id;
+        return WIFC_OK;
+    });
+}
+
+wifc_status wifc_model_delete_line(wifc_api *api, uint32_t model_id, uint32_t express_id)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (auto st = CheckModel(api, model_id)) return st;
+        auto *loader = api->manager.GetIfcLoader(model_id);
+        if (!loader->IsValidExpressID(express_id)) return Fail(api, WIFC_ERROR_NOT_FOUND, "no line #" + std::to_string(express_id));
+        loader->RemoveLine(express_id);
+        return WIFC_OK;
+    });
+}
+
+wifc_status wifc_model_save(wifc_api *api, uint32_t model_id, wifc_write_callback write, void *user_data)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (write == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "write is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        api->manager.GetIfcLoader(model_id)->SaveFile([&](char *data, size_t size) { write(user_data, reinterpret_cast<const uint8_t *>(data), size); }, false);
+        return WIFC_OK;
+    });
+}
+
 } // extern "C"
+
