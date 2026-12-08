@@ -5,7 +5,10 @@
 #include "operations/geometryutils.h"
 #include <tinynurbs/tinynurbs.h>
 #include <CDT.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <functional>
 #include <numeric>
 #include <unordered_map>
@@ -300,7 +303,65 @@ namespace webifc::geometry{
 	Nurbs::uv_point_t Nurbs::inverse_evaluation(glm::dvec3 const& pt) const
 	{
 		spdlog::debug("[BSplineInverseEvaluation({})]");
+		uv_point_t uv;
+		if (inverse_newton(pt, uv)) return uv;
 		return inverse_method(pt);
+	}
+	// Parameters of the surface point closest to `pt`: the best point of a coarse grid over the knot range, refined
+	// with Newton's method on |S(u, v) - pt|^2. Returns false (and the caller falls back to inverse_method) unless
+	// the point found is within minError of `pt`.
+	bool Nurbs::inverse_newton(glm::dvec3 const& pt, uv_point_t& uv) const
+	{
+		constexpr int grid {8};
+		constexpr int maxIterations {30};
+		const double spanU = range_knots_u.y - range_knots_u.x;
+		const double spanV = range_knots_v.y - range_knots_v.x;
+		if (!(spanU > 0) || !(spanV > 0)) return false;
+
+		double u = range_knots_u.x, v = range_knots_v.x;
+		double best = std::numeric_limits<double>::max();
+		for (int i = 0; i <= grid; ++i)
+		{
+			for (int j = 0; j <= grid; ++j)
+			{
+				const double gu = range_knots_u.x + spanU * i / grid;
+				const double gv = range_knots_v.x + spanV * j / grid;
+				const double d = glm::distance(glm::dvec3(tinynurbs::surfacePoint(*this->nurbs, gu, gv)), pt);
+				if (d < best)
+				{
+					best = d;
+					u = gu;
+					v = gv;
+				}
+			}
+		}
+
+		for (int it = 0; it < maxIterations; ++it)
+		{
+			const auto ders = tinynurbs::surfaceDerivatives(*this->nurbs, 2, u, v);
+			const glm::dvec3 r = glm::dvec3(ders(0, 0)) - pt;
+			const glm::dvec3 su = ders(1, 0), sv = ders(0, 1);
+			const glm::dvec3 suu = ders(2, 0), suv = ders(1, 1), svv = ders(0, 2);
+			const double gu = glm::dot(r, su), gv = glm::dot(r, sv);
+			const double huu = glm::dot(su, su) + glm::dot(r, suu);
+			const double huv = glm::dot(su, sv) + glm::dot(r, suv);
+			const double hvv = glm::dot(sv, sv) + glm::dot(r, svv);
+			const double det = huu * hvv - huv * huv;
+			if (!(std::abs(det) > 0) || !std::isfinite(det)) break;
+			const double du = -(hvv * gu - huv * gv) / det;
+			const double dv = -(huu * gv - huv * gu) / det;
+			const double nu = std::clamp(u + du, range_knots_u.x, range_knots_u.y);
+			const double nv = std::clamp(v + dv, range_knots_v.x, range_knots_v.y);
+			const bool small = std::abs(nu - u) <= 1e-12 * spanU && std::abs(nv - v) <= 1e-12 * spanV;
+			u = nu;
+			v = nv;
+			if (small) break;
+		}
+
+		const double d = glm::distance(glm::dvec3(tinynurbs::surfacePoint(*this->nurbs, u, v)), pt);
+		if (!(d <= this->minError)) return false;
+		uv = {u, v};
+		return true;
 	}
 	Nurbs::uv_point_t Nurbs::inverse_method(glm::dvec3 const& pt) const
 	{
