@@ -61,6 +61,8 @@ namespace webifc::parsing
       uint64_t GetTotalSize() const;
       void UpdateLineTape(const uint32_t expressID, const uint32_t type, const uint32_t start);
       void AddHeaderLineTape(const uint32_t type, const uint32_t start);
+      // Points the first header line of `type` to a line written at `start`, or adds it if there is none.
+      void ReplaceHeaderLineTape(const uint32_t type, const uint32_t start);
       uint32_t GetCurrentLineExpressID() const;
       void RemoveLine(const uint32_t expressID);
       uint64_t GetRevision() const { return _revision; }

@@ -483,6 +483,20 @@ IFC_SCHEMA IfcLoader::GetSchema() const
       _headerLines.push_back(l);
   }
   
+  void IfcLoader::ReplaceHeaderLineTape(const uint32_t type, const uint32_t start)
+  {
+      for (auto &line : _headerLines)
+      {
+          if (line.ifcType == type)
+          {
+              ++_revision;
+              line.tapeOffset = start;
+              return;
+          }
+      }
+      AddHeaderLineTape(type, start);
+  }
+
   IfcTokenType IfcLoader::GetTokenType(uint32_t tapeOffset) const
   {
     _tokenStream->MoveTo(tapeOffset);

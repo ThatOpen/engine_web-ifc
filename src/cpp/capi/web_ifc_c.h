@@ -33,7 +33,8 @@
  * with the reserve off.
  *
  * Compatibility: structs passed in carry their own size (struct_size) so fields can be appended later; enum values
- * are never reused. WIFC_ABI_VERSION changes when an existing declaration changes incompatibly.
+ * are never reused. WIFC_ABI_VERSION changes when an existing declaration changes incompatibly. Until the
+ * maintainers decide otherwise this API is not frozen: version 1 may still change.
  */
 
 #ifndef WEB_IFC_C_H
@@ -41,6 +42,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -68,7 +70,8 @@ typedef enum wifc_status
     WIFC_ERROR_INTERNAL = 5,         /* an unexpected failure inside web-ifc */
     WIFC_ERROR_ABORTED = 6,          /* the callback asked to stop */
     WIFC_ERROR_NOT_FOUND = 7,        /* no line with this express ID or header type */
-    WIFC_ERROR_BUFFER_TOO_SMALL = 8  /* the caller's buffer is too small; the required size has been written */
+    WIFC_ERROR_BUFFER_TOO_SMALL = 8, /* the caller's buffer is too small; the required size has been written */
+    WIFC_ERROR_IO = 9                /* writing to a FILE failed */
 } wifc_status;
 
 typedef struct wifc_api wifc_api;
@@ -197,6 +200,10 @@ WIFC_API wifc_status wifc_model_write_line(wifc_api *api, uint32_t model_id, uin
 /* Writes a new line under the next free express ID (one above the largest), returned in out_express_id. */
 WIFC_API wifc_status wifc_model_create_line(wifc_api *api, uint32_t model_id, uint32_t type, const wifc_value *arguments,
                                             size_t argument_count, uint32_t *out_express_id);
+/* Writes a header line (header_type: the FILE_DESCRIPTION, FILE_NAME or FILE_SCHEMA type code, as returned by
+ * wifc_model_get_header_line), replacing the existing one of that type. */
+WIFC_API wifc_status wifc_model_write_header_line(wifc_api *api, uint32_t model_id, uint32_t header_type,
+                                                  const wifc_value *arguments, size_t argument_count);
 /* Removes a line. References to it in other lines are left as they are. */
 WIFC_API wifc_status wifc_model_delete_line(wifc_api *api, uint32_t model_id, uint32_t express_id);
 
@@ -204,6 +211,10 @@ WIFC_API wifc_status wifc_model_delete_line(wifc_api *api, uint32_t model_id, ui
 typedef void (*wifc_write_callback)(void *user_data, const uint8_t *data, size_t size);
 /* Saves the model as an IFC (STEP) file through the callback, as the JS API's SaveModel does. */
 WIFC_API wifc_status wifc_model_save(wifc_api *api, uint32_t model_id, wifc_write_callback write, void *user_data);
+/* Saves the model to an open FILE (opened for binary writing by the caller, who also closes it); the same bytes as
+ * wifc_model_save. Returns WIFC_ERROR_IO if a write fails. The FILE must come from the same C runtime as this
+ * library. */
+WIFC_API wifc_status wifc_model_save_to_file(wifc_api *api, uint32_t model_id, FILE *file);
 
 /* The meshes of one product, as one call of the callback (not called if the product has no geometry). */
 WIFC_API wifc_status wifc_model_get_mesh(wifc_api *api, uint32_t model_id, uint32_t product_express_id,

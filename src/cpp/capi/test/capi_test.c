@@ -16,9 +16,12 @@
  *   "E <id>"   -> rewrites the line with " edited" appended to each top-level STRING argument: EDITED <id>
  *   "D <id>"   -> deletes the line: DELETED <id>
  *   "C <type>" -> creates a line of that type (an IfcCartesianPoint) with coordinates (1.5, -2, 3.25): CREATED <id>
- * and the model is saved there: SAVED <bytes>.
+ *   "W <type>" -> rewrites that header line with " edited" appended to each top-level STRING: HEADEREDITED <type>
+ * and the model is saved there: SAVED <bytes>. It is also saved to an in-memory FILE (open_memstream) and to
+ * "<output path>.file" with wifc_model_save_to_file, both checked to be byte-identical: SAVEDFILE <bytes>.
  * Usage: web-ifc-capi-test <file.ifc> [request file]   (exit code 0 on success) */
 
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -316,7 +319,7 @@ int main(int argc, char **argv)
             {
                 types[ntypes++] = (uint32_t)value;
             }
-            else if ((kind == 'E' || kind == 'D' || kind == 'C') && nedits < 256)
+            else if ((kind == 'E' || kind == 'D' || kind == 'C' || kind == 'W') && nedits < 256)
             {
                 edits[nedits][0] = (unsigned long)kind;
                 edits[nedits][1] = value;
@@ -348,17 +351,20 @@ int main(int argc, char **argv)
         if (strstr(wifc_last_error(api), "ENUM") == NULL) return 1;
         CHECK(wifc_model_delete_line(api, model, 0xFFFFFFF0u), WIFC_ERROR_NOT_FOUND);
         CHECK(wifc_model_save(api, model, NULL, NULL), WIFC_ERROR_INVALID_ARGUMENT);
+        CHECK(wifc_model_save_to_file(api, model, NULL), WIFC_ERROR_INVALID_ARGUMENT);
+        CHECK(wifc_model_write_header_line(api, model, 12345u, NULL, 0), WIFC_ERROR_INVALID_ARGUMENT);
 
         for (i = 0; i < nedits; i++)
         {
             const char kindEdit = (char)edits[i][0];
             const uint32_t target = (uint32_t)edits[i][1];
-            if (kindEdit == 'E')
+            if (kindEdit == 'E' || kindEdit == 'W')
             {
                 wifc_value *copy;
                 char **texts;
                 size_t k;
-                CHECK(wifc_model_get_line(api, model, target, &line), WIFC_OK);
+                if (kindEdit == 'E') CHECK(wifc_model_get_line(api, model, target, &line), WIFC_OK);
+                else CHECK(wifc_model_get_header_line(api, model, target, &line), WIFC_OK);
                 CHECK(wifc_line_get(line, &id, &ltype, &args, &nargs), WIFC_OK);
                 copy = (wifc_value *)malloc((nargs ? nargs : 1) * sizeof(wifc_value));
                 texts = (char **)calloc(nargs ? nargs : 1, sizeof(char *));
@@ -374,12 +380,14 @@ int main(int argc, char **argv)
                         copy[k].text_length = args[k].text_length + 7;
                     }
                 }
-                CHECK(wifc_model_write_line(api, model, target, ltype, copy, nargs), WIFC_OK);
+                if (kindEdit == 'E') CHECK(wifc_model_write_line(api, model, target, ltype, copy, nargs), WIFC_OK);
+                else CHECK(wifc_model_write_header_line(api, model, target, copy, nargs), WIFC_OK);
                 for (k = 0; k < nargs; k++) free(texts[k]);
                 free(texts);
                 free(copy);
                 CHECK(wifc_line_free(line), WIFC_OK);
-                printf("EDITED %u\n", target);
+                if (kindEdit == 'E') printf("EDITED %u\n", target);
+                else printf("HEADEREDITED %u\n", target);
             }
             else if (kindEdit == 'D')
             {
@@ -405,6 +413,33 @@ int main(int argc, char **argv)
         if (!f || fwrite(saved.data, 1, saved.size, f) != saved.size) { fprintf(stderr, "cannot write %s\n", argv[3]); return 2; }
         fclose(f);
         printf("SAVED %lu\n", (unsigned long)saved.size);
+        {
+            /* the same model through wifc_model_save_to_file: to an in-memory FILE and to a file on disk */
+            char *mem = NULL, *path;
+            size_t memSize = 0, readSize = 0;
+            unsigned char *back;
+            FILE *memFile = open_memstream(&mem, &memSize);
+            if (!memFile) return 2;
+            CHECK(wifc_model_save_to_file(api, model, memFile), WIFC_OK);
+            fclose(memFile);
+            if (memSize != saved.size || memcmp(mem, saved.data, memSize) != 0) { fprintf(stderr, "in-memory FILE save differs\n"); return 1; }
+            free(mem);
+            path = (char *)malloc(strlen(argv[3]) + 6);
+            strcpy(path, argv[3]);
+            strcat(path, ".file");
+            f = fopen(path, "wb");
+            if (!f) return 2;
+            CHECK(wifc_model_save_to_file(api, model, f), WIFC_OK);
+            fclose(f);
+            f = fopen(path, "rb");
+            back = (unsigned char *)malloc(saved.size + 1);
+            readSize = fread(back, 1, saved.size + 1, f);
+            fclose(f);
+            if (readSize != saved.size || memcmp(back, saved.data, saved.size) != 0) { fprintf(stderr, "FILE save differs\n"); return 1; }
+            free(back);
+            free(path);
+            printf("SAVEDFILE %lu\n", (unsigned long)readSize);
+        }
         free(saved.data);
     }
 

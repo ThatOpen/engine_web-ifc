@@ -441,6 +441,23 @@ namespace
         loader.Push<uint8_t>(IfcTokenType::SET_END);
     }
 
+    wifc_status WriteHeaderLine(wifc_api *api, uint32_t model_id, uint32_t header_type, const wifc_value *arguments, size_t argument_count)
+    {
+        const auto &schema = api->manager.GetSchemaManager();
+        if (header_type != webifc::schema::FILE_DESCRIPTION && header_type != webifc::schema::FILE_NAME && header_type != webifc::schema::FILE_SCHEMA)
+            return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "header type " + std::to_string(header_type) + " is not FILE_DESCRIPTION, FILE_NAME or FILE_SCHEMA");
+        const std::string reason = CheckValues(schema, arguments, argument_count, 0);
+        if (!reason.empty()) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, reason);
+        auto &loader = *api->manager.GetIfcLoader(model_id);
+        const uint32_t start = static_cast<uint32_t>(loader.GetTotalSize());
+        loader.Push<uint8_t>(webifc::parsing::IfcTokenType::LABEL);
+        PushText(loader, schema.IfcTypeCodeToType(header_type));
+        PushValues(loader, schema, arguments, argument_count);
+        loader.Push<uint8_t>(webifc::parsing::IfcTokenType::LINE_END);
+        loader.ReplaceHeaderLineTape(header_type, start);
+        return WIFC_OK;
+    }
+
     wifc_status WriteLine(wifc_api *api, uint32_t model_id, uint32_t express_id, uint32_t type, const wifc_value *arguments, size_t argument_count)
     {
         const auto &schema = api->manager.GetSchemaManager();
@@ -734,6 +751,15 @@ wifc_status wifc_model_create_line(wifc_api *api, uint32_t model_id, uint32_t ty
     });
 }
 
+wifc_status wifc_model_write_header_line(wifc_api *api, uint32_t model_id, uint32_t header_type, const wifc_value *arguments, size_t argument_count)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (auto st = CheckModel(api, model_id)) return st;
+        return WriteHeaderLine(api, model_id, header_type, arguments, argument_count);
+    });
+}
+
 wifc_status wifc_model_delete_line(wifc_api *api, uint32_t model_id, uint32_t express_id)
 {
     if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
@@ -753,6 +779,21 @@ wifc_status wifc_model_save(wifc_api *api, uint32_t model_id, wifc_write_callbac
         if (write == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "write is required");
         if (auto st = CheckModel(api, model_id)) return st;
         api->manager.GetIfcLoader(model_id)->SaveFile([&](char *data, size_t size) { write(user_data, reinterpret_cast<const uint8_t *>(data), size); }, false);
+        return WIFC_OK;
+    });
+}
+
+wifc_status wifc_model_save_to_file(wifc_api *api, uint32_t model_id, FILE *file)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (file == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "file is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        bool failed = false;
+        api->manager.GetIfcLoader(model_id)->SaveFile([&](char *data, size_t size) {
+            if (!failed && size > 0 && std::fwrite(data, 1, size, file) != size) failed = true;
+        }, false);
+        if (failed) return Fail(api, WIFC_ERROR_IO, "writing to the file failed");
         return WIFC_OK;
     });
 }

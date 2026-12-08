@@ -47,14 +47,16 @@ node build_capi/web-ifc-capi-test.js tests/ifcfiles/public/AC20-FZK-Haus.ifc
 - **Settings.** Initialise a `wifc_settings` with `wifc_settings_default` and change what you need. `struct_size`
   lets fields be added later without breaking older callers. `NULL` means defaults.
 - **Writing.** `wifc_model_write_line` (create or replace a line under an express ID), `wifc_model_create_line`
-  (next free ID), `wifc_model_delete_line` and `wifc_model_save` (the file comes out in pieces through a callback;
+  (next free ID), `wifc_model_write_header_line` (replaces FILE_DESCRIPTION, FILE_NAME or FILE_SCHEMA),
+  `wifc_model_delete_line`, `wifc_model_save_to_file` (to an open `FILE`) and `wifc_model_save` (the file comes out in pieces through a callback;
   each piece is valid only during the call). Values to write use the same `wifc_value` tree that reading returns,
   so a line can be read, changed and written back; they are only read during the call, and the whole tree is
   checked first, so a rejected write leaves the model unchanged.
 - **Threads.** A handle may be used by one thread at a time. Do not call into the same handle from a callback.
 - **Not included:** the JS API's boolean reserve. Booleans always use web-ifc's own kernel, so meshes equal the
   JS API's with the reserve off (`SetBooleanFallback(null)`).
-- **Compatibility.** `WIFC_ABI_VERSION` changes when an existing declaration changes incompatibly. Enum values are
+- **Compatibility.** Not frozen yet: version 1 may still change until the maintainers decide. After that,
+  `WIFC_ABI_VERSION` changes when an existing declaration changes incompatibly. Enum values are
   never reused, and structs passed in only grow at the end.
 
 ## Example
