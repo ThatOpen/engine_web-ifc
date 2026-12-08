@@ -2,11 +2,15 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-/* Test program for the C API: opens an IFC file, checks the error paths, streams all meshes and prints, as one
- * JSON line, the line count, the type of a line, and the number of products, geometries and triangles with an
- * FNV-1a hash of the mesh data (product ID, geometry ID, colour, transform, vertices, indices, in streaming order),
- * so that the result can be compared with the JS API.
- * Usage: web-ifc-capi-test <file.ifc> [express ID of a line to report]   (exit code 0 on success) */
+/* Test program for the C API. It opens an IFC file, checks the error paths and messages, streams all meshes and
+ * prints a summary (line count, the type of a line, products, geometries, triangles and an FNV-1a hash of all mesh
+ * data in streaming order), so that the result can be compared with the JS API.
+ * With a request file it also prints, one per line:
+ *   "L <id>"   -> LINE <id> <type> <arguments in a canonical text form, the shape of the JS API's raw line data>
+ *   "H <type>" -> HEADER <type> <arguments>
+ *   "P <id>"   -> MESH <id> <geometries> <hash of the product's meshes>
+ *   "T <type>" (all of them) -> TYPES <products> <hash of the meshes streamed for those types>
+ * Usage: web-ifc-capi-test <file.ifc> [request file]   (exit code 0 on success) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +24,12 @@ typedef struct stats
     unsigned long geometries;
     unsigned long long triangles;
 } stats;
+
+static void stats_init(stats *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->hash = 14695981039346656037ULL;
+}
 
 static void fnv(stats *s, const void *data, size_t size)
 {
@@ -59,20 +69,99 @@ static int stop_at_first(uint32_t product, const wifc_placed_geometry *geometrie
     return 1;
 }
 
-#define CHECK(expr, expected) do { wifc_status st_ = (expr); if (st_ != (expected)) { fprintf(stderr, "%s returned %d, expected %d\n", #expr, (int)st_, (int)(expected)); return 1; } } while (0)
+/* ---- canonical text of argument trees, in the shape of the JS API's GetRawLineData ---- */
+
+static void put_scalar(FILE *out, const wifc_value *v)
+{
+    switch (v->kind)
+    {
+    case WIFC_VALUE_ENUM:
+        if (strcmp(v->text, "T") == 0) fputs("true", out);
+        else if (strcmp(v->text, "F") == 0) fputs("false", out);
+        else if (strcmp(v->text, "U") == 0) fputs("U", out);
+        else fputs(v->text, out);
+        break;
+    case WIFC_VALUE_INTEGER: fprintf(out, "%lld", (long long)v->integer); break;
+    case WIFC_VALUE_REF: fprintf(out, "%u", v->ref); break;
+    default: fwrite(v->text, 1, v->text_length, out); break; /* STRING, REAL, BINARY */
+    }
+}
+
+static int token_type(int kind)
+{
+    switch (kind)
+    {
+    case WIFC_VALUE_STRING: return 1;
+    case WIFC_VALUE_ENUM: return 3;
+    case WIFC_VALUE_REAL: return 4;
+    case WIFC_VALUE_REF: return 5;
+    case WIFC_VALUE_INTEGER: return 10;
+    case WIFC_VALUE_BINARY: return 11;
+    default: return -1;
+    }
+}
+
+static void put_list(FILE *out, const wifc_value *values, size_t count, int in_object, int in_list);
+
+static void put_item(FILE *out, const wifc_value *v, int in_object)
+{
+    switch (v->kind)
+    {
+    case WIFC_VALUE_EMPTY: fputs("$", out); break;
+    case WIFC_VALUE_SET: put_list(out, v->children, v->child_count, 0, 1); break;
+    case WIFC_VALUE_TYPED:
+        fprintf(out, "T%u{", v->type_code);
+        put_list(out, v->children, v->child_count, 1, 0);
+        fputs("}", out);
+        break;
+    default:
+        if (in_object) fputs("v:", out);
+        else fprintf(out, "%d:", token_type(v->kind));
+        put_scalar(out, v);
+        break;
+    }
+}
+
+/* The JS API drops derived ('*') values, returns null for an empty argument list outside a set, and a single
+ * value (not a list) inside a typed value. */
+static void put_list(FILE *out, const wifc_value *values, size_t count, int in_object, int in_list)
+{
+    size_t i, n = 0, first = 0;
+    for (i = 0; i < count; i++)
+        if (values[i].kind != WIFC_VALUE_DERIVED) { if (n == 0) first = i; n++; }
+    if (n == 0 && !in_list) { fputs("$", out); return; }
+    if (n == 1 && in_object) { put_item(out, &values[first], in_object); return; }
+    fputs("[", out);
+    for (i = 0, n = 0; i < count; i++)
+    {
+        if (values[i].kind == WIFC_VALUE_DERIVED) continue;
+        if (n++) fputs(",", out);
+        put_item(out, &values[i], in_object);
+    }
+    fputs("]", out);
+}
+
+#define CHECK(expr, expected) do { wifc_status st_ = (expr); if (st_ != (expected)) { fprintf(stderr, "%s returned %d, expected %d (%s)\n", #expr, (int)st_, (int)(expected), wifc_last_error(api)); return 1; } } while (0)
 
 int main(int argc, char **argv)
 {
-    FILE *f;
+    FILE *f, *req = NULL;
     long size;
     unsigned char *data;
     wifc_api *api = NULL;
-    uint32_t model = 0, lines = 0, type = 0, queried = 1, missing = 0;
+    wifc_settings settings;
+    wifc_line *line = NULL;
+    uint32_t model = 0, lines = 0, type = 0, missing = 0, id = 0, ltype = 0;
+    const wifc_value *args = NULL;
+    size_t nargs = 0;
     int calls = 0;
     stats s;
+    char kind;
+    unsigned long value;
+    uint32_t types[64];
+    size_t ntypes = 0;
 
-    if (argc < 2) { fprintf(stderr, "usage: %s file.ifc [expressID]\n", argv[0]); return 2; }
-    if (argc > 2) queried = (uint32_t)strtoul(argv[2], NULL, 10);
+    if (argc < 2) { fprintf(stderr, "usage: %s file.ifc [request file]\n", argv[0]); return 2; }
     f = fopen(argv[1], "rb");
     if (!f) { fprintf(stderr, "cannot open %s\n", argv[1]); return 2; }
     fseek(f, 0, SEEK_END);
@@ -83,34 +172,86 @@ int main(int argc, char **argv)
     fclose(f);
 
     if (wifc_abi_version() != WIFC_ABI_VERSION) return 1;
+    if (wifc_last_error(NULL) == NULL) return 1;
 
-    /* error paths */
-    CHECK(wifc_api_create(NULL), WIFC_ERROR_INVALID_ARGUMENT);
+    /* error paths and messages */
+    if (wifc_api_create(NULL) != WIFC_ERROR_INVALID_ARGUMENT) return 1;
     CHECK(wifc_api_create(&api), WIFC_OK);
     CHECK(wifc_model_line_count(api, 12345, &lines), WIFC_ERROR_INVALID_MODEL);
+    if (strstr(wifc_last_error(api), "12345") == NULL) { fprintf(stderr, "message: %s\n", wifc_last_error(api)); return 1; }
     CHECK(wifc_model_open_buffer(api, NULL, 10, NULL, &model), WIFC_ERROR_INVALID_ARGUMENT);
     CHECK(wifc_model_open_buffer(api, (const uint8_t *)"not an IFC file", 15, NULL, &model), WIFC_ERROR_PARSE);
+    if (wifc_last_error(api)[0] == 0) return 1;
+    wifc_settings_default(&settings);
+    settings.circle_segments = 2;
+    CHECK(wifc_model_open_buffer(api, data, (size_t)size, &settings, &model), WIFC_ERROR_INVALID_ARGUMENT);
 
-    /* the file, with default settings, which must match the JS API's defaults */
-    CHECK(wifc_model_open_buffer(api, data, (size_t)size, NULL, &model), WIFC_OK);
+    /* the file, with the default settings given explicitly; they must match the JS API's defaults */
+    wifc_settings_default(&settings);
+    CHECK(wifc_model_open_buffer(api, data, (size_t)size, &settings, &model), WIFC_OK);
+    if (wifc_last_error(api)[0] != 0) return 1;
     free(data); /* the buffer is only read during the call */
     CHECK(wifc_model_line_count(api, model, &lines), WIFC_OK);
-    CHECK(wifc_model_line_type(api, model, queried, &type), WIFC_OK);
+    CHECK(wifc_model_line_type(api, model, 1, &type), WIFC_OK);
     CHECK(wifc_model_line_type(api, model, 0xFFFFFFF0u, &missing), WIFC_OK);
-    if (missing != 0) { fprintf(stderr, "type of a missing line is %u\n", missing); return 1; }
+    if (missing != 0) return 1;
+    CHECK(wifc_model_get_line(api, model, 0xFFFFFFF0u, &line), WIFC_ERROR_NOT_FOUND);
+    CHECK(wifc_model_get_header_line(api, model, 12345, &line), WIFC_ERROR_NOT_FOUND);
+    CHECK(wifc_model_get_mesh(api, model, 0xFFFFFFF0u, on_mesh, &s), WIFC_ERROR_NOT_FOUND);
+    CHECK(wifc_model_stream_meshes(api, model, NULL, NULL), WIFC_ERROR_INVALID_ARGUMENT);
 
     CHECK(wifc_model_stream_meshes(api, model, stop_at_first, &calls), WIFC_ERROR_ABORTED);
-    if (calls != 1) { fprintf(stderr, "callback called %d times after asking to stop\n", calls); return 1; }
+    if (calls != 1) return 1;
 
-    memset(&s, 0, sizeof(s));
-    s.hash = 14695981039346656037ULL;
+    stats_init(&s);
     CHECK(wifc_model_stream_meshes(api, model, on_mesh, &s), WIFC_OK);
-
-    CHECK(wifc_model_close(api, model), WIFC_OK);
-    CHECK(wifc_model_close(api, model), WIFC_ERROR_INVALID_MODEL);
-    CHECK(wifc_api_destroy(api), WIFC_OK);
-
     printf("{\"lines\":%u,\"type\":%u,\"products\":%lu,\"geometries\":%lu,\"triangles\":%llu,\"hash\":\"%016llx\"}\n",
            lines, type, s.products, s.geometries, s.triangles, s.hash);
+
+    if (argc > 2)
+    {
+        req = fopen(argv[2], "r");
+        if (!req) { fprintf(stderr, "cannot open %s\n", argv[2]); return 2; }
+        while (fscanf(req, " %c %lu", &kind, &value) == 2)
+        {
+            if (kind == 'L' || kind == 'H')
+            {
+                if (kind == 'L') CHECK(wifc_model_get_line(api, model, (uint32_t)value, &line), WIFC_OK);
+                else CHECK(wifc_model_get_header_line(api, model, (uint32_t)value, &line), WIFC_OK);
+                CHECK(wifc_line_get(line, &id, &ltype, &args, &nargs), WIFC_OK);
+                if (kind == 'L') printf("LINE %u %u ", id, ltype);
+                else printf("HEADER %u ", ltype);
+                put_list(stdout, args, nargs, 0, 0);
+                printf("\n");
+                CHECK(wifc_line_free(line), WIFC_OK);
+            }
+            else if (kind == 'P')
+            {
+                stats_init(&s);
+                CHECK(wifc_model_get_mesh(api, model, (uint32_t)value, on_mesh, &s), WIFC_OK);
+                printf("MESH %lu %lu %016llx\n", value, s.geometries, s.hash);
+            }
+            else if (kind == 'T' && ntypes < 64)
+            {
+                types[ntypes++] = (uint32_t)value;
+            }
+        }
+        fclose(req);
+        if (ntypes)
+        {
+            stats_init(&s);
+            CHECK(wifc_model_stream_meshes_of_types(api, model, types, ntypes, on_mesh, &s), WIFC_OK);
+            printf("TYPES %lu %016llx\n", s.products, s.hash);
+        }
+    }
+
+    /* a line stays readable after its model is closed */
+    CHECK(wifc_model_get_header_line(api, model, 1109904537u /* FILE_SCHEMA */, &line), WIFC_OK);
+    CHECK(wifc_model_close(api, model), WIFC_OK);
+    CHECK(wifc_line_get(line, &id, &ltype, &args, &nargs), WIFC_OK);
+    if (nargs != 1 || args[0].kind != WIFC_VALUE_SET || args[0].child_count < 1 || args[0].children[0].kind != WIFC_VALUE_STRING) return 1;
+    CHECK(wifc_line_free(line), WIFC_OK);
+    CHECK(wifc_model_close(api, model), WIFC_ERROR_INVALID_MODEL);
+    CHECK(wifc_api_destroy(api), WIFC_OK);
     return 0;
 }

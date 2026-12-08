@@ -7,8 +7,12 @@
 
 #include "web_ifc_c.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <new>
+#include <string>
 #include <vector>
 #include "../web-ifc/modelmanager/ModelManager.h"
 #include "../web-ifc/geometry/IfcGeometryProcessor.h"
@@ -18,24 +22,227 @@
 struct wifc_api
 {
     webifc::manager::ModelManager manager{false};
+    std::string lastError;
+};
+
+struct wifc_line
+{
+    uint32_t expressID = 0;
+    uint32_t type = 0;
+    std::vector<wifc_value> values;   // top-level arguments first, then children, each set of children contiguous
+    size_t argumentCount = 0;
+    std::deque<std::string> strings;  // stable storage for the texts
 };
 
 namespace
 {
-    template <typename F> wifc_status Guard(F &&f)
+    // Runs f with api->lastError cleared, and turns exceptions into status codes with a message.
+    template <typename F> wifc_status Guard(wifc_api *api, F &&f)
     {
+        api->lastError.clear();
         try
         {
             return f();
         }
         catch (const std::bad_alloc &)
         {
+            api->lastError = "out of memory";
             return WIFC_ERROR_OUT_OF_MEMORY;
+        }
+        catch (const std::exception &e)
+        {
+            api->lastError = std::string("internal error: ") + e.what();
+            return WIFC_ERROR_INTERNAL;
         }
         catch (...)
         {
+            api->lastError = "internal error";
             return WIFC_ERROR_INTERNAL;
         }
+    }
+
+    wifc_status Fail(wifc_api *api, wifc_status status, const std::string &message)
+    {
+        api->lastError = message;
+        return status;
+    }
+
+    wifc_status CheckModel(wifc_api *api, uint32_t model_id)
+    {
+        if (!api->manager.IsModelOpen(model_id))
+            return Fail(api, WIFC_ERROR_INVALID_MODEL, "model " + std::to_string(model_id) + " is not open");
+        return WIFC_OK;
+    }
+
+    // Intermediate tree of a line's arguments, read from the token tape like GetArgs in the wasm binding.
+    struct Node
+    {
+        wifc_value_kind kind = WIFC_VALUE_EMPTY;
+        uint32_t ref = 0;
+        uint32_t typeCode = 0;
+        int64_t integer = 0;
+        double real = 0;
+        bool hasText = false;
+        std::string text;
+        std::vector<Node> children;
+    };
+
+    std::vector<Node> ReadArgs(const webifc::parsing::IfcLoader &loader, const webifc::schema::IfcSchemaManager &schema)
+    {
+        using webifc::parsing::IfcTokenType;
+        std::vector<Node> args;
+        while (!loader.IsAtEnd())
+        {
+            const IfcTokenType t = loader.GetTokenType();
+            if (t == IfcTokenType::LINE_END || t == IfcTokenType::SET_END) break;
+            Node n;
+            switch (t)
+            {
+            case IfcTokenType::EMPTY:
+                n.kind = WIFC_VALUE_EMPTY;
+                break;
+            case IfcTokenType::UNKNOWN: // the tokenizer stores '*' this way
+                n.kind = WIFC_VALUE_DERIVED;
+                break;
+            case IfcTokenType::SET_BEGIN:
+                n.kind = WIFC_VALUE_SET;
+                n.children = ReadArgs(loader, schema);
+                break;
+            case IfcTokenType::LABEL:
+                loader.StepBack();
+                n.kind = WIFC_VALUE_TYPED;
+                n.typeCode = schema.IfcTypeToTypeCode(loader.GetStringArgument());
+                loader.GetTokenType(); // the opening parenthesis
+                n.children = ReadArgs(loader, schema);
+                break;
+            case IfcTokenType::STRING:
+                loader.StepBack();
+                n.kind = WIFC_VALUE_STRING;
+                n.hasText = true;
+                n.text = loader.GetDecodedStringArgument();
+                break;
+            case IfcTokenType::ENUM:
+                loader.StepBack();
+                n.kind = WIFC_VALUE_ENUM;
+                n.hasText = true;
+                n.text = std::string(loader.GetStringArgument());
+                break;
+            case IfcTokenType::REAL:
+                loader.StepBack();
+                n.kind = WIFC_VALUE_REAL;
+                n.hasText = true;
+                n.text = std::string(loader.GetDoubleArgumentAsString());
+                n.real = std::strtod(n.text.c_str(), nullptr);
+                break;
+            case IfcTokenType::INTEGER:
+                loader.StepBack();
+                n.kind = WIFC_VALUE_INTEGER;
+                n.integer = loader.GetIntArgument();
+                break;
+            case IfcTokenType::REF:
+                loader.StepBack();
+                n.kind = WIFC_VALUE_REF;
+                n.ref = loader.GetRefArgument();
+                break;
+            case IfcTokenType::BINARY:
+                loader.StepBack();
+                n.kind = WIFC_VALUE_BINARY;
+                n.hasText = true;
+                n.text = std::string(loader.GetBinaryArgument());
+                break;
+            default:
+                continue;
+            }
+            args.push_back(std::move(n));
+        }
+        return args;
+    }
+
+    size_t CountNodes(const std::vector<Node> &nodes)
+    {
+        size_t count = nodes.size();
+        for (const auto &n : nodes) count += CountNodes(n.children);
+        return count;
+    }
+
+    // Lays out `nodes` at values[at..] and their descendants from `next` on, keeping every set of children contiguous.
+    void Flatten(wifc_line &line, const std::vector<Node> &nodes, size_t at, size_t &next)
+    {
+        for (size_t i = 0; i < nodes.size(); i++)
+        {
+            const Node &n = nodes[i];
+            wifc_value &v = line.values[at + i];
+            v = wifc_value{};
+            v.kind = n.kind;
+            v.ref = n.ref;
+            v.type_code = n.typeCode;
+            v.integer = n.integer;
+            v.real = n.real;
+            if (n.hasText)
+            {
+                line.strings.push_back(n.text);
+                v.text = line.strings.back().c_str();
+                v.text_length = line.strings.back().size();
+            }
+            if (n.kind == WIFC_VALUE_SET || n.kind == WIFC_VALUE_TYPED)
+            {
+                const size_t first = next;
+                next += n.children.size();
+                v.child_count = n.children.size();
+                v.children = v.child_count ? &line.values[first] : nullptr;
+                Flatten(line, n.children, first, next);
+            }
+        }
+    }
+
+    wifc_line *MakeLine(uint32_t expressID, uint32_t type, const std::vector<Node> &args)
+    {
+        auto *line = new wifc_line();
+        line->expressID = expressID;
+        line->type = type;
+        line->argumentCount = args.size();
+        line->values.resize(CountNodes(args)); // sized once, so pointers into it stay valid
+        size_t next = args.size();
+        Flatten(*line, args, 0, next);
+        return line;
+    }
+
+    wifc_status StreamIds(wifc_api *api, uint32_t model_id, const std::vector<uint32_t> &ids, wifc_mesh_callback callback, void *user_data)
+    {
+        auto *processor = api->manager.GetGeometryProcessor(model_id);
+        std::vector<wifc_placed_geometry> placed;
+        for (const uint32_t id : ids)
+        {
+            webifc::geometry::IfcFlatMesh mesh = processor->GetFlatMesh(id, true);
+            placed.clear();
+            for (auto &geom : mesh.geometries)
+            {
+                auto &flat = processor->GetGeometry(geom.geometryExpressID);
+                flat.GetVertexData();
+                wifc_placed_geometry p{};
+                p.geometry_express_id = geom.geometryExpressID;
+                for (int k = 0; k < 4; k++) p.color[k] = geom.color[k];
+                for (int k = 0; k < 16; k++) p.transform[k] = geom.flatTransformation[k];
+                p.vertices = flat.fvertexData.empty() ? nullptr : flat.fvertexData.data();
+                p.vertex_count = flat.fvertexData.size() / 6;
+                p.indices = flat.indexData.empty() ? nullptr : flat.indexData.data();
+                p.index_count = flat.indexData.size();
+                placed.push_back(p);
+            }
+            int stop = 0;
+            if (!placed.empty()) stop = callback(id, placed.data(), placed.size(), user_data);
+            // geometry is alive for the callback only, as in the wasm binding
+            processor->Clear(true);
+            if (stop != 0) return Fail(api, WIFC_ERROR_ABORTED, "stopped by the callback at product #" + std::to_string(id));
+        }
+        return WIFC_OK;
+    }
+
+    // True if the caller's settings struct is large enough to contain `field`.
+    template <typename T> bool Has(const wifc_settings *s, const T *field)
+    {
+        const size_t end = static_cast<size_t>(reinterpret_cast<const char *>(field) - reinterpret_cast<const char *>(s)) + sizeof(T);
+        return s->struct_size >= end;
     }
 }
 
@@ -46,64 +253,115 @@ uint32_t wifc_abi_version(void)
     return WIFC_ABI_VERSION;
 }
 
+const char *wifc_last_error(const wifc_api *api)
+{
+    if (api == nullptr) return "invalid wifc_api (NULL)";
+    return api->lastError.c_str();
+}
+
 void wifc_settings_default(wifc_settings *settings)
 {
     if (settings == nullptr) return;
-    const webifc::manager::LoaderSettings defaults;
+    const webifc::manager::LoaderSettings d;
     settings->struct_size = sizeof(wifc_settings);
-    settings->coordinate_to_origin = defaults.COORDINATE_TO_ORIGIN ? 1 : 0;
-    settings->circle_segments = defaults.CIRCLE_SEGMENTS;
+    settings->coordinate_to_origin = d.COORDINATE_TO_ORIGIN ? 1 : 0;
+    settings->circle_segments = d.CIRCLE_SEGMENTS;
+    settings->tape_size = d.TAPE_SIZE;
+    settings->memory_limit = d.MEMORY_LIMIT;
+    settings->linewriter_buffer = d.LINEWRITER_BUFFER;
+    settings->tolerance_plane_intersection = d.TOLERANCE_PLANE_INTERSECTION;
+    settings->tolerance_plane_deviation = d.TOLERANCE_PLANE_DEVIATION;
+    settings->tolerance_back_deviation_distance = d.TOLERANCE_BACK_DEVIATION_DISTANCE;
+    settings->tolerance_inside_outside_perimeter = d.TOLERANCE_INSIDE_OUTSIDE_PERIMETER;
+    settings->tolerance_scalar_equality = d.TOLERANCE_SCALAR_EQUALITY;
+    settings->plane_refit_iterations = d.PLANE_REFIT_ITERATIONS;
+    settings->boolean_union_threshold = d.BOOLEAN_UNION_THRESHOLD;
+    settings->export_polylines = d.EXPORT_POLYLINES ? 1 : 0;
 }
 
 wifc_status wifc_api_create(wifc_api **out_api)
 {
     if (out_api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
-    return Guard([&] {
+    try
+    {
         *out_api = new wifc_api();
         return WIFC_OK;
-    });
+    }
+    catch (const std::bad_alloc &)
+    {
+        return WIFC_ERROR_OUT_OF_MEMORY;
+    }
+    catch (...)
+    {
+        return WIFC_ERROR_INTERNAL;
+    }
 }
 
 wifc_status wifc_api_destroy(wifc_api *api)
 {
     if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
-    return Guard([&] {
+    try
+    {
         api->manager.CloseAllModels();
         delete api;
         return WIFC_OK;
-    });
+    }
+    catch (...)
+    {
+        return WIFC_ERROR_INTERNAL;
+    }
 }
 
 wifc_status wifc_model_open_buffer(wifc_api *api, const uint8_t *data, size_t size, const wifc_settings *settings, uint32_t *out_model_id)
 {
-    if (api == nullptr || out_model_id == nullptr || (data == nullptr && size > 0)) return WIFC_ERROR_INVALID_ARGUMENT;
-    // Fields are read only if the caller's struct is large enough to hold them.
-    if (settings != nullptr && settings->struct_size < offsetof(wifc_settings, coordinate_to_origin)) return WIFC_ERROR_INVALID_ARGUMENT;
-    return Guard([&] {
-        webifc::manager::LoaderSettings loaderSettings;
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_model_id == nullptr || (data == nullptr && size > 0)) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "data and out_model_id are required");
+        webifc::manager::LoaderSettings ls;
         if (settings != nullptr)
         {
-            if (settings->struct_size >= offsetof(wifc_settings, coordinate_to_origin) + sizeof(int32_t))
-                loaderSettings.COORDINATE_TO_ORIGIN = settings->coordinate_to_origin != 0;
-            if (settings->struct_size >= offsetof(wifc_settings, circle_segments) + sizeof(uint32_t))
+            if (settings->struct_size < sizeof(uint32_t)) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "settings->struct_size is too small");
+            // Fields are read only if the caller's struct is large enough to hold them.
+            if (Has(settings, &settings->coordinate_to_origin)) ls.COORDINATE_TO_ORIGIN = settings->coordinate_to_origin != 0;
+            if (Has(settings, &settings->circle_segments))
             {
-                if (settings->circle_segments < 3 || settings->circle_segments > 0xFFFF) return WIFC_ERROR_INVALID_ARGUMENT;
-                loaderSettings.CIRCLE_SEGMENTS = static_cast<uint16_t>(settings->circle_segments);
+                if (settings->circle_segments < 3 || settings->circle_segments > 0xFFFF) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "circle_segments must be 3..65535");
+                ls.CIRCLE_SEGMENTS = static_cast<uint16_t>(settings->circle_segments);
             }
+            if (Has(settings, &settings->tape_size))
+            {
+                if (settings->tape_size == 0) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "tape_size must not be 0");
+                ls.TAPE_SIZE = settings->tape_size;
+            }
+            if (Has(settings, &settings->memory_limit)) ls.MEMORY_LIMIT = static_cast<uint32_t>(std::min<uint64_t>(settings->memory_limit, 0xFFFFFFFFu));
+            if (Has(settings, &settings->linewriter_buffer)) ls.LINEWRITER_BUFFER = static_cast<uint16_t>(std::min<uint32_t>(settings->linewriter_buffer, 0xFFFF));
+            if (Has(settings, &settings->tolerance_plane_intersection)) ls.TOLERANCE_PLANE_INTERSECTION = settings->tolerance_plane_intersection;
+            if (Has(settings, &settings->tolerance_plane_deviation)) ls.TOLERANCE_PLANE_DEVIATION = settings->tolerance_plane_deviation;
+            if (Has(settings, &settings->tolerance_back_deviation_distance)) ls.TOLERANCE_BACK_DEVIATION_DISTANCE = settings->tolerance_back_deviation_distance;
+            if (Has(settings, &settings->tolerance_inside_outside_perimeter)) ls.TOLERANCE_INSIDE_OUTSIDE_PERIMETER = settings->tolerance_inside_outside_perimeter;
+            if (Has(settings, &settings->tolerance_scalar_equality)) ls.TOLERANCE_SCALAR_EQUALITY = settings->tolerance_scalar_equality;
+            if (Has(settings, &settings->plane_refit_iterations)) ls.PLANE_REFIT_ITERATIONS = static_cast<uint16_t>(std::min<uint32_t>(settings->plane_refit_iterations, 0xFFFF));
+            if (Has(settings, &settings->boolean_union_threshold)) ls.BOOLEAN_UNION_THRESHOLD = static_cast<uint16_t>(std::min<uint32_t>(settings->boolean_union_threshold, 0xFFFF));
+            if (Has(settings, &settings->export_polylines)) ls.EXPORT_POLYLINES = settings->export_polylines != 0;
         }
-        const uint32_t modelID = api->manager.CreateModel(loaderSettings);
+        const uint32_t modelID = api->manager.CreateModel(ls);
         const auto source = [data, size](char *dest, size_t sourceOffset, size_t destSize) -> uint32_t {
             if (sourceOffset >= size) return 0;
             const size_t n = std::min(destSize, size - sourceOffset);
             std::memcpy(dest, data + sourceOffset, n);
             return static_cast<uint32_t>(n);
         };
-        // As the JS API, a file without a FILE_SCHEMA header is not an IFC model.
         auto *loader = api->manager.GetIfcLoader(modelID);
-        if (!loader->LoadFile(source) || loader->GetHeaderLinesWithType(webifc::schema::FILE_SCHEMA).empty())
+        if (!loader->LoadFile(source))
         {
             api->manager.CloseModel(modelID);
-            return WIFC_ERROR_PARSE;
+            return Fail(api, WIFC_ERROR_PARSE, "the data could not be tokenized as STEP");
+        }
+        // As the JS API, a file without a FILE_SCHEMA header is not an IFC model.
+        if (loader->GetHeaderLinesWithType(webifc::schema::FILE_SCHEMA).empty())
+        {
+            api->manager.CloseModel(modelID);
+            return Fail(api, WIFC_ERROR_PARSE, "no FILE_SCHEMA header: not an IFC model");
         }
         *out_model_id = modelID;
         return WIFC_OK;
@@ -113,8 +371,8 @@ wifc_status wifc_model_open_buffer(wifc_api *api, const uint8_t *data, size_t si
 wifc_status wifc_model_close(wifc_api *api, uint32_t model_id)
 {
     if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
-    if (!api->manager.IsModelOpen(model_id)) return WIFC_ERROR_INVALID_MODEL;
-    return Guard([&] {
+    return Guard(api, [&] {
+        if (auto st = CheckModel(api, model_id)) return st;
         api->manager.CloseModel(model_id);
         return WIFC_OK;
     });
@@ -122,9 +380,10 @@ wifc_status wifc_model_close(wifc_api *api, uint32_t model_id)
 
 wifc_status wifc_model_line_count(wifc_api *api, uint32_t model_id, uint32_t *out_count)
 {
-    if (api == nullptr || out_count == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
-    if (!api->manager.IsModelOpen(model_id)) return WIFC_ERROR_INVALID_MODEL;
-    return Guard([&] {
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_count == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_count is required");
+        if (auto st = CheckModel(api, model_id)) return st;
         *out_count = static_cast<uint32_t>(api->manager.GetIfcLoader(model_id)->GetAllLines().size());
         return WIFC_OK;
     });
@@ -132,51 +391,102 @@ wifc_status wifc_model_line_count(wifc_api *api, uint32_t model_id, uint32_t *ou
 
 wifc_status wifc_model_line_type(wifc_api *api, uint32_t model_id, uint32_t express_id, uint32_t *out_type)
 {
-    if (api == nullptr || out_type == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
-    if (!api->manager.IsModelOpen(model_id)) return WIFC_ERROR_INVALID_MODEL;
-    return Guard([&] {
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_type == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_type is required");
+        if (auto st = CheckModel(api, model_id)) return st;
         auto *loader = api->manager.GetIfcLoader(model_id);
         *out_type = loader->IsValidExpressID(express_id) ? loader->GetLineType(express_id) : 0;
         return WIFC_OK;
     });
 }
 
+wifc_status wifc_model_get_line(wifc_api *api, uint32_t model_id, uint32_t express_id, wifc_line **out_line)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_line == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_line is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        auto *loader = api->manager.GetIfcLoader(model_id);
+        const uint32_t type = loader->IsValidExpressID(express_id) ? loader->GetLineType(express_id) : 0;
+        if (type == 0) return Fail(api, WIFC_ERROR_NOT_FOUND, "no line #" + std::to_string(express_id));
+        loader->MoveToArgumentOffset(express_id, 0);
+        *out_line = MakeLine(express_id, type, ReadArgs(*loader, api->manager.GetSchemaManager()));
+        return WIFC_OK;
+    });
+}
+
+wifc_status wifc_model_get_header_line(wifc_api *api, uint32_t model_id, uint32_t header_type, wifc_line **out_line)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (out_line == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "out_line is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        auto *loader = api->manager.GetIfcLoader(model_id);
+        const auto lines = loader->GetHeaderLinesWithType(header_type);
+        if (lines.empty()) return Fail(api, WIFC_ERROR_NOT_FOUND, "no header line of type " + std::to_string(header_type));
+        loader->MoveToHeaderLineArgument(lines[0], 0);
+        *out_line = MakeLine(lines[0], header_type, ReadArgs(*loader, api->manager.GetSchemaManager()));
+        return WIFC_OK;
+    });
+}
+
+wifc_status wifc_line_get(const wifc_line *line, uint32_t *out_express_id, uint32_t *out_type, const wifc_value **out_arguments, size_t *out_argument_count)
+{
+    if (line == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    if (out_express_id) *out_express_id = line->expressID;
+    if (out_type) *out_type = line->type;
+    if (out_arguments) *out_arguments = line->argumentCount ? line->values.data() : nullptr;
+    if (out_argument_count) *out_argument_count = line->argumentCount;
+    return WIFC_OK;
+}
+
+wifc_status wifc_line_free(wifc_line *line)
+{
+    if (line == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    delete line;
+    return WIFC_OK;
+}
+
+wifc_status wifc_model_get_mesh(wifc_api *api, uint32_t model_id, uint32_t product_express_id, wifc_mesh_callback callback, void *user_data)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (callback == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "callback is required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        if (!api->manager.GetIfcLoader(model_id)->IsValidExpressID(product_express_id))
+            return Fail(api, WIFC_ERROR_NOT_FOUND, "no line #" + std::to_string(product_express_id));
+        return StreamIds(api, model_id, {product_express_id}, callback, user_data);
+    });
+}
+
+wifc_status wifc_model_stream_meshes_of_types(wifc_api *api, uint32_t model_id, const uint32_t *types, size_t type_count, wifc_mesh_callback callback, void *user_data)
+{
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (callback == nullptr || (types == nullptr && type_count > 0)) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "callback and types are required");
+        if (auto st = CheckModel(api, model_id)) return st;
+        auto *loader = api->manager.GetIfcLoader(model_id);
+        for (size_t i = 0; i < type_count; i++)
+        {
+            if (auto st = StreamIds(api, model_id, loader->GetExpressIDsWithType(types[i]), callback, user_data)) return st;
+        }
+        return WIFC_OK;
+    });
+}
+
 wifc_status wifc_model_stream_meshes(wifc_api *api, uint32_t model_id, wifc_mesh_callback callback, void *user_data)
 {
-    if (api == nullptr || callback == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
-    if (!api->manager.IsModelOpen(model_id)) return WIFC_ERROR_INVALID_MODEL;
-    return Guard([&] {
+    if (api == nullptr) return WIFC_ERROR_INVALID_ARGUMENT;
+    return Guard(api, [&] {
+        if (callback == nullptr) return Fail(api, WIFC_ERROR_INVALID_ARGUMENT, "callback is required");
+        if (auto st = CheckModel(api, model_id)) return st;
         auto *loader = api->manager.GetIfcLoader(model_id);
-        auto *processor = api->manager.GetGeometryProcessor(model_id);
-        std::vector<wifc_placed_geometry> placed;
         for (const uint32_t type : api->manager.GetSchemaManager().GetIfcElementList())
         {
             if (type == webifc::schema::IFCOPENINGELEMENT || type == webifc::schema::IFCSPACE || type == webifc::schema::IFCOPENINGSTANDARDCASE)
                 continue;
-            for (const uint32_t id : loader->GetExpressIDsWithType(type))
-            {
-                webifc::geometry::IfcFlatMesh mesh = processor->GetFlatMesh(id, true);
-                placed.clear();
-                for (auto &geom : mesh.geometries)
-                {
-                    auto &flat = processor->GetGeometry(geom.geometryExpressID);
-                    flat.GetVertexData();
-                    wifc_placed_geometry p{};
-                    p.geometry_express_id = geom.geometryExpressID;
-                    for (int k = 0; k < 4; k++) p.color[k] = geom.color[k];
-                    for (int k = 0; k < 16; k++) p.transform[k] = geom.flatTransformation[k];
-                    p.vertices = flat.fvertexData.empty() ? nullptr : flat.fvertexData.data();
-                    p.vertex_count = flat.fvertexData.size() / 6;
-                    p.indices = flat.indexData.empty() ? nullptr : flat.indexData.data();
-                    p.index_count = flat.indexData.size();
-                    placed.push_back(p);
-                }
-                int stop = 0;
-                if (!placed.empty()) stop = callback(id, placed.data(), placed.size(), user_data);
-                // geometry is alive for the callback only, as in the wasm binding
-                processor->Clear(true);
-                if (stop != 0) return WIFC_ERROR_ABORTED;
-            }
+            if (auto st = StreamIds(api, model_id, loader->GetExpressIDsWithType(type), callback, user_data)) return st;
         }
         return WIFC_OK;
     });
