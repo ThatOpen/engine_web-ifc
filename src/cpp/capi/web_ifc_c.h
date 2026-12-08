@@ -223,8 +223,10 @@ WIFC_API wifc_status wifc_model_get_mesh(wifc_api *api, uint32_t model_id, uint3
 WIFC_API wifc_status wifc_model_stream_meshes_of_types(wifc_api *api, uint32_t model_id, const uint32_t *types,
                                                        size_t type_count, wifc_mesh_callback callback, void *user_data);
 
-/* Streams the meshes of every product, in the same order and with the same data as the JS API's StreamAllMeshes
- * (openings and spaces excluded). */
+/* Streams the meshes of every product, with the same data as the JS API's StreamAllMeshes (openings and spaces
+ * excluded). The products of each type come in the same order; the order of the types follows the iteration of the
+ * library's element type set, so it matches the JS API with libc++ (emscripten, clang) but not with other C++
+ * standard libraries (e.g. libstdc++ with GCC). Use wifc_model_stream_meshes_of_types for a fixed type order. */
 WIFC_API wifc_status wifc_model_stream_meshes(wifc_api *api, uint32_t model_id, wifc_mesh_callback callback,
                                               void *user_data);
 

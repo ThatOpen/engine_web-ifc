@@ -15,7 +15,9 @@ cmake --build build --target web-ifc-c web-ifc-capi-test
 ```
 
 This builds the shared library `web-ifc-c` (`libweb-ifc-c.so`, `.dylib` or `web-ifc-c.dll`), which exports only
-the `wifc_*` functions, and the C test program.
+the `wifc_*` functions, and the C test program. The mesh hash in the test program's summary can differ between
+toolchains: the order of the types in `wifc_model_stream_meshes` follows the C++ standard library, and a few
+vertex values can differ in their last bit.
 
 With emscripten, the same option builds the test program as a node program (the C API and web-ifc compiled
 together), which is how it is checked without a native toolchain:
