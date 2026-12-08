@@ -413,6 +413,15 @@ export interface SectionResult {
   earcutFailures: number;
 }
 
+export interface FeatureEdgeOptions {
+  /** edges between faces whose normals differ by more than this angle, in degrees, are kept (default 40) */
+  angle?: number;
+  /** distance under which two vertices are the same vertex (default 1e-6) */
+  weld?: number;
+  /** keep edges used by a single triangle, i.e. the border of an open mesh (default true) */
+  boundary?: boolean;
+}
+
 export interface IfcType {
   typeID: number;
   typeName: string;
@@ -1752,6 +1761,75 @@ export class IfcAPI {
     (globalThis as any).__morphBool = fn || undefined;
   }
   private booleanFallbackChosen = false;
+
+  /**
+   * Feature edges of one triangle mesh, for drawing outlines: the edges where the surface folds by more than
+   * `angle` (so the outline of a box, but not the diagonals of its faces nor the facets of a finely tessellated
+   * cylinder), plus, unless `boundary` is false, the edges used by a single triangle. Vertices closer than `weld`
+   * are merged first, since meshes usually repeat a vertex for each face normal. Edges used by more than two
+   * triangles are always kept. The mesh is not modified.
+   * @param positions x, y, z per vertex (any frame, any units), or the interleaved vertex data of GetVertexArray
+   * when `stride` is 6
+   * @param indices 3 per triangle
+   * @param options see FeatureEdgeOptions
+   * @param stride numbers per vertex in `positions` (3, or 6 for GetVertexArray's position + normal)
+   * @returns x1, y1, z1, x2, y2, z2 per edge, in the frame of `positions`
+   */
+  GetFeatureEdges(positions: ArrayLike<number>, indices: ArrayLike<number>, options: FeatureEdgeOptions = {}, stride: number = 3): Float64Array {
+    const weld = options.weld ?? 1e-6;
+    const cosLimit = Math.cos(((options.angle ?? 40) * Math.PI) / 180);
+    const keepBoundary = options.boundary ?? true;
+    const vertexCount = Math.floor(positions.length / stride);
+    // weld vertices on a grid of size `weld`
+    const ids = new Map<string, number>();
+    const welded = new Uint32Array(vertexCount);
+    const points: number[] = [];
+    for (let i = 0; i < vertexCount; i++) {
+      const x = positions[i * stride], y = positions[i * stride + 1], z = positions[i * stride + 2];
+      const key = Math.round(x / weld) + "," + Math.round(y / weld) + "," + Math.round(z / weld);
+      let id = ids.get(key);
+      if (id === undefined) {
+        id = ids.size;
+        ids.set(key, id);
+        points.push(x, y, z);
+      }
+      welded[i] = id;
+    }
+    // triangle normals, and the triangles of every edge
+    const normals: number[] = [];
+    const edges = new Map<string, number[]>();
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+      const a = welded[indices[t]], b = welded[indices[t + 1]], c = welded[indices[t + 2]];
+      if (a === b || b === c || a === c) continue;
+      const ux = points[b * 3] - points[a * 3], uy = points[b * 3 + 1] - points[a * 3 + 1], uz = points[b * 3 + 2] - points[a * 3 + 2];
+      const vx = points[c * 3] - points[a * 3], vy = points[c * 3 + 1] - points[a * 3 + 1], vz = points[c * 3 + 2] - points[a * 3 + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz);
+      if (len === 0) continue;
+      const face = normals.length / 3;
+      normals.push(nx / len, ny / len, nz / len);
+      for (const [p, q] of [[a, b], [b, c], [c, a]]) {
+        const key = p < q ? p + "_" + q : q + "_" + p;
+        const list = edges.get(key);
+        if (list) list.push(face);
+        else edges.set(key, [face]);
+      }
+    }
+    const out: number[] = [];
+    for (const [key, faces] of edges) {
+      let keep = faces.length > 2 || (faces.length === 1 && keepBoundary);
+      if (faces.length === 2) {
+        const f = faces[0] * 3, g = faces[1] * 3;
+        // assumes consistently oriented triangles: a flipped triangle shows up as a fold
+        keep = normals[f] * normals[g] + normals[f + 1] * normals[g + 1] + normals[f + 2] * normals[g + 2] < cosLimit;
+      }
+      if (!keep) continue;
+      const sep = key.indexOf("_");
+      const p = Number(key.slice(0, sep)), q = Number(key.slice(sep + 1));
+      out.push(points[p * 3], points[p * 3 + 1], points[p * 3 + 2], points[q * 3], points[q * 3 + 1], points[q * 3 + 2]);
+    }
+    return new Float64Array(out);
+  }
 
   /**
    * Section of one triangle mesh by a plane: the cut lines and the cut area (cap), triangulated. The mesh is not
