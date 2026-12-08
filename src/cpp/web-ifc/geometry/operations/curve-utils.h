@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -281,6 +282,9 @@ inline IfcCurve Build3DArc3Pt(const glm::dvec3 &p1, const glm::dvec3 &p2, const 
 	{
 		spdlog::debug("[GetRationalBSplineCurveWithKnots({})]");
 		std::vector<glm::dvec3> c;
+		// Callers pass the number of control points, which gives a cubic Bezier span only 4 chords. Use at least
+		// the 20 chords of the 2D overload (step 0.05).
+		numCurvePoints = std::max(numCurvePoints, 20.0);
 		double step = 1.0/numCurvePoints;
 		for (double i = 0; i < 1; i += step)
 		{
