@@ -1,4 +1,4 @@
-Manifold 3.5.4
+Manifold 4.0.0
 https://github.com/elalish/manifold
 Copyright The Manifold Authors.
 

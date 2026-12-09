@@ -186,7 +186,6 @@ namespace
             for (auto [along, id] : points) subdivisions[edge].push_back(id);
         }
         manifold::MeshGL64 mesh;
-        mesh.tolerance = precision;
         for (auto tri : triangles)
         {
             std::vector<Index> polygon;
