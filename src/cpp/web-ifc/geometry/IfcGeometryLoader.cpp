@@ -1495,12 +1495,16 @@ namespace webifc::geometry
 
       _loader.MoveToArgumentOffset(expressID, 2);
       uint32_t CurveRef = _loader.GetRefArgument();
+      // SameSense false: the edge runs from its start to its end vertex against the curve's direction,
+      // which picks the other arc of a closed curve between the two vertices
+      _loader.MoveToArgumentOffset(expressID, 3);
+      const bool edgeSameSense = _loader.GetStringArgument() != "F";
       IfcCurve curve;
-      
+
       edgeParams.dimensions = 3;
       edgeParams.edge = true;
       edgeParams.sameSense = -1;
-      edgeParams.trimSense = TRIM_SENSE_SAME;
+      edgeParams.trimSense = edgeSameSense ? TRIM_SENSE_SAME : TRIM_SENSE_REVERSE;
       
       ComputeCurve(CurveRef, curve, edgeParams);
 
@@ -2394,6 +2398,18 @@ namespace webifc::geometry
             }
         }
 
+        // Parameter (in degrees) of a trimming point given in the curve's frame. For an ellipse it is the angle of
+        // the point scaled to the unit circle, not its polar angle; a circle keeps the plain polar angle.
+        auto EllipseParameterDegrees = [](double x, double y, double r1, double r2)
+        {
+            if (r1 != r2 && r1 > 0 && r2 > 0)
+            {
+                x /= r1;
+                y /= r2;
+            }
+            return VectorToAngle2D(x, y); // degrees
+        };
+
         // Initialize trimming parameters
         double startRad = 0.0;
         double endRad = 2.0 * CONST_PI;
@@ -2433,10 +2449,10 @@ namespace webifc::geometry
                     }
                     double xx = params.trimStart.pos.x - placement[2].x;  // not sure if rotation can be ignored here...
                     double yy = params.trimStart.pos.y - placement[2].y;
-                    startRad = VectorToAngle2D(xx, yy) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
+                    startRad = EllipseParameterDegrees(xx, yy, radius1, radius2) * CONST_PI / 180.0;
                     xx = params.trimEnd.pos.x - placement[2].x;
                     yy = params.trimEnd.pos.y - placement[2].y;
-                    endRad = VectorToAngle2D(xx, yy) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
+                    endRad = EllipseParameterDegrees(xx, yy, radius1, radius2) * CONST_PI / 180.0;
                 }
                 else if (dimensions == 3)
                 {
@@ -2453,8 +2469,8 @@ namespace webifc::geometry
                     double dyS = vecY.x * v1.x + vecY.y * v1.y + vecY.z * v1.z;
                     double dxE = vecX.x * v2.x + vecX.y * v2.y + vecX.z * v2.z;
                     double dyE = vecY.x * v2.x + vecY.y * v2.y + vecY.z * v2.z;
-                    startRad = VectorToAngle2D(dxS, dyS) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
-                    endRad = VectorToAngle2D(dxE, dyE) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
+                    startRad = EllipseParameterDegrees(dxS, dyS, radius1, radius2) * CONST_PI / 180.0;
+                    endRad = EllipseParameterDegrees(dxE, dyE, radius1, radius2) * CONST_PI / 180.0;
                 }
             }
         }

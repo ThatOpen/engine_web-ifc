@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -153,11 +154,9 @@ inline IfcCurve Build3DArc3Pt(const glm::dvec3 &p1, const glm::dvec3 &p2, const 
 		double high = knots[domainHigh];
 
 		double tPrime = t * (high - low) + low;
-		if (tPrime < low || tPrime > high)
-		{
-			printf("BSpline tPrime out of bounds\n");
-			return glm::dvec3(0, 0, 0);
-		}
+		// t * (high - low) + low can round to just outside the domain (t = 1 in particular): clamp to the
+		// nearest end of the domain instead of returning the origin
+		tPrime = std::clamp(tPrime, low, high);
 
 		// find s (the spline segment) for the [t] value provided
 		int s = 0;
@@ -223,11 +222,9 @@ inline IfcCurve Build3DArc3Pt(const glm::dvec3 &p1, const glm::dvec3 &p2, const 
 		double high = knots[domainHigh];
 
 		double tPrime = t * (high - low) + low;
-		if (tPrime < low || tPrime > high)
-		{
-			printf("BSpline tPrime out of bounds\n");
-			return glm::dvec2(0, 0);
-		}
+		// t * (high - low) + low can round to just outside the domain (t = 1 in particular): clamp to the
+		// nearest end of the domain instead of returning the origin
+		tPrime = std::clamp(tPrime, low, high);
 
 		// find s (the spline segment) for the [t] value provided
 		int s = 0;
@@ -238,6 +235,11 @@ inline IfcCurve Build3DArc3Pt(const glm::dvec3 &p1, const glm::dvec3 &p2, const 
 				s = i;
 				break;
 			}
+		}
+		if (s == 0)
+		{
+			// tPrime is the end of the domain, which belongs to the last segment (as in the 3D version)
+			s = domainHigh - 1;
 		}
 
 		// TODO: this should be done before calling the function, instead of calling it for each t
