@@ -19,6 +19,10 @@ namespace webifc::geometry{
 	struct IfcSurface;
 
 	constexpr double rotations 		{ 6.0 };
+	// Largest distance (in metres) between a B-spline surface and the chords of its mesh, and how often an
+	// edge of the initial triangulation may be halved to reach it
+	constexpr double NURBS_CHORD_TOLERANCE { 0.001 };
+	constexpr int NURBS_MAX_SUBDIVISION { 3 };
   constexpr auto pi {glm::pi<double>()};
   constexpr auto pi2 {glm::two_pi<double>()};
 
@@ -41,6 +45,7 @@ namespace webifc::geometry{
 		uv_points_t get_uv_points() const;
 		uv_point_t inverse_evaluation(glm::dvec3 const& pt) const;
 		uv_point_t inverse_method(glm::dvec3 const& pt) const;
+		bool inverse_newton(glm::dvec3 const& pt, uv_point_t& uv) const;
 		std::vector<uint32_t> get_triangulation_uv_points(uv_points_t const& uv_points) const;
 		std::vector<double> get_zscores(std::vector<double> const& knots) const;
 		std::vector<double> check_knots(std::vector<double> const& knots) const;
