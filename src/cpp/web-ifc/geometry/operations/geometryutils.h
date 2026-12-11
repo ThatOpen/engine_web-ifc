@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <spdlog/spdlog.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -204,6 +205,121 @@ namespace webifc::geometry
 	// beyond it cannot become a single boolean plane, so it keeps its triangle normals.
 	constexpr double FACE_NOISE_MAX = 1.0E-04;
 
+	// Distance (relative to the outer bound's extent) within which an inner-bound vertex counts as lying on
+	// the outer boundary. It covers the rounding of exported coordinates, well below any modelling tolerance.
+	constexpr double TOUCHING_BOUND_RELATIVE = 1.0E-08;
+
+	// Joins every inner bound that touches the outer bound (polygon[0]) at a vertex into the outer bound.
+	// Such a loop is not a hole but part of the outline: the face is the outline with a keyhole of zero width
+	// at the touching vertex. Left as a hole, a touching vertex rounded to just outside the outline fails the
+	// containment test and drops the face, and the triangulation can lose the hole even when the test passes.
+	// `bounds` and `polygon` (their 2D projection) are kept in step.
+	inline void MergeTouchingInnerBounds(std::vector<IfcBound3D>& bounds, std::vector<std::vector<glm::dvec2>>& polygon,
+		const std::function<bool(const std::vector<glm::dvec2>&, const glm::dvec2&)>& pointInPolygon)
+	{
+		if (polygon.size() < 2 || polygon[0].size() < 3)
+		{
+			return;
+		}
+
+		auto signedArea = [](const std::vector<glm::dvec2>& poly) {
+			double area = 0;
+			for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+			{
+				area += (poly[j].x - poly[i].x) * (poly[j].y + poly[i].y);
+			}
+			return area / 2;
+		};
+		auto distanceToSegment = [](const glm::dvec2& p, const glm::dvec2& a, const glm::dvec2& b) {
+			const glm::dvec2 ab = b - a;
+			const double length2 = glm::dot(ab, ab);
+			const double t = length2 > 0 ? glm::clamp(glm::dot(p - a, ab) / length2, 0.0, 1.0) : 0.0;
+			return glm::length(p - (a + ab * t));
+		};
+
+		glm::dvec2 boxMin(std::numeric_limits<double>::max());
+		glm::dvec2 boxMax(std::numeric_limits<double>::lowest());
+		for (const auto& pt : polygon[0])
+		{
+			boxMin = glm::min(boxMin, pt);
+			boxMax = glm::max(boxMax, pt);
+		}
+		const double tolerance = TOUCHING_BOUND_RELATIVE * glm::distance(boxMin, boxMax);
+
+		for (size_t k = 1; k < polygon.size();)
+		{
+			const auto& outer = polygon[0];
+			const auto& inner = polygon[k];
+			const size_t n = outer.size();
+
+			// First inner vertex on the outer boundary, and the outer edge it lies on
+			size_t touchInner = inner.size();
+			size_t touchEdge = n;
+			bool contained = inner.size() >= 3;
+			for (size_t v = 0; v < inner.size() && contained; v++)
+			{
+				size_t edge = n;
+				for (size_t e = 0; e < n; e++)
+				{
+					if (distanceToSegment(inner[v], outer[e], outer[(e + 1) % n]) <= tolerance)
+					{
+						edge = e;
+						break;
+					}
+				}
+				if (edge != n)
+				{
+					if (touchInner == inner.size())
+					{
+						touchInner = v;
+						touchEdge = edge;
+					}
+				}
+				else if (!pointInPolygon(outer, inner[v]))
+				{
+					// Only a loop that otherwise lies inside the outer bound is a touching hole
+					contained = false;
+				}
+			}
+			if (!contained || touchInner == inner.size())
+			{
+				k++;
+				continue;
+			}
+
+			// The hole is walked against the outline's direction, from the touching vertex back to it
+			const bool reverse = (signedArea(outer) > 0) == (signedArea(inner) > 0);
+			const size_t m = inner.size();
+			std::vector<glm::dvec2> merged2D;
+			std::vector<glm::dvec3> merged3D;
+			merged2D.reserve(n + m + 1);
+			merged3D.reserve(n + m + 1);
+			const auto& outer3D = bounds[0].curve.points;
+			const auto& inner3D = bounds[k].curve.points;
+			for (size_t i = 0; i <= touchEdge; i++)
+			{
+				merged2D.push_back(outer[i]);
+				merged3D.push_back(outer3D[i]);
+			}
+			for (size_t s = 0; s <= m; s++)
+			{
+				const size_t v = reverse ? (touchInner + m - (s % m)) % m : (touchInner + s) % m;
+				merged2D.push_back(inner[v]);
+				merged3D.push_back(inner3D[v]);
+			}
+			for (size_t i = touchEdge + 1; i < n; i++)
+			{
+				merged2D.push_back(outer[i]);
+				merged3D.push_back(outer3D[i]);
+			}
+
+			polygon[0] = std::move(merged2D);
+			bounds[0].curve.points = std::move(merged3D);
+			polygon.erase(polygon.begin() + k);
+			bounds.erase(bounds.begin() + k);
+		}
+	}
+
 	inline void TriangulateBounds(IfcGeometry& geometry, std::vector<IfcBound3D>& bounds, uint32_t expressID)
 	{
 		spdlog::debug("[TriangulateBounds({})]");
@@ -317,6 +433,8 @@ namespace webifc::geometry
 				}
 				return inside;
 				};
+
+			MergeTouchingInnerBounds(bounds, polygon, PointInPolygon);
 
 			// Check if the supposed outer (polygon[0]) contains all others
 			bool isValidOuter = true;
