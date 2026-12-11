@@ -197,11 +197,14 @@ namespace webifc::geometry{
 	std::vector<double> Nurbs::get_weights() const{
 		std::vector<double> result(this->num_u * this->num_v);
 		std::fill(result.begin(), result.end(), 1.0);
-		for (auto const& row : this->bspline_surface.Weights)
-			for (size_t i{0}; i < row.size(); ++i)
+		// The weights of a rational surface are read into WeightPoints, one row per row of control points
+		// (ControlPoints[u][v]); the control points are flattened row by row, so weight [u][v] goes to u * num_v + v.
+		auto const& rows {this->bspline_surface.WeightPoints.empty() ? this->bspline_surface.Weights : this->bspline_surface.WeightPoints};
+		for (size_t u{0}; u < rows.size() && u < this->num_u; ++u)
+			for (size_t v{0}; v < rows[u].size() && v < this->num_v; ++v)
 			{
-				result[i] = row[i];
-		}
+				result[u * this->num_v + v] = rows[u][v];
+			}
 		return result;
 	}
 	std::vector<double> Nurbs::get_knots(std::vector<double>const & bs_knots, std::vector<uint32_t> const & bs_mults) const{
