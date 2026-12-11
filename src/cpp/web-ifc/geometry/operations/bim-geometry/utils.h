@@ -262,9 +262,42 @@ namespace bimGeometry
 		return glm::determinant(mat) < 0;
 	}
 
+	// Elevation of the vertical profile (x = distance along, y = elevation) at distance `station`,
+	// interpolated linearly between its vertices and clamped to its first and last elevation.
+	inline double VerticalElevationAt(const std::vector<glm::dvec3> &vertical, double station)
+	{
+		if (station <= vertical.front().x)
+		{
+			return vertical.front().y;
+		}
+		for (size_t i = 1; i < vertical.size(); ++i)
+		{
+			const auto &a = vertical[i - 1];
+			const auto &b = vertical[i];
+			if (b.x >= station)
+			{
+				double span = b.x - a.x;
+				if (span <= EPS_TINY)
+				{
+					return b.y;
+				}
+				double ratio = (station - a.x) / span;
+				return a.y * (1.0 - ratio) + b.y * ratio;
+			}
+		}
+		return vertical.back().y;
+	}
+
+	// Builds the 3D alignment curve from the horizontal (plan) and vertical (profile) layers.
+	// `horizontalStations` holds the distance along the alignment of each horizontal vertex; when it is
+	// missing, the cumulative chord length of the horizontal polyline is used instead.
+	// The result has a vertex at every horizontal vertex and at every vertical vertex, merged by distance
+	// along, so that profile breakpoints between two plan vertices (for example a crest curve on a straight)
+	// are kept.
 	inline std::vector<glm::dvec3> Convert2DAlignmentsTo3D(
 		const std::vector<glm::dvec3> &horizontal,
-		const std::vector<glm::dvec3> &vertical)
+		const std::vector<glm::dvec3> &vertical,
+		const std::vector<double> &horizontalStations = {})
 	{
 
 		std::vector<glm::dvec3> curve3D;
@@ -274,46 +307,84 @@ namespace bimGeometry
 			return curve3D; // Return empty if no valid alignment
 		}
 
-		double length = 0.0;
-		double lastX = horizontal[0].x;
-		double lastY = horizontal[0].y;
-
-		for (const auto &ptH : horizontal)
+		std::vector<double> stations = horizontalStations;
+		if (stations.size() != horizontal.size())
 		{
-			double dx = ptH.x - lastX;
-			double dy = ptH.y - lastY;
-			length += std::sqrt(dx * dx + dy * dy);
-			lastX = ptH.x;
-			lastY = ptH.y;
-
-			double altitude = 0.0;
-			double lastAlt = vertical[0].y;
-			double lastVx = vertical[0].x;
-			bool found = false;
-
-			for (size_t i = 1; i < vertical.size(); ++i)
+			stations.assign(horizontal.size(), 0.0);
+			for (size_t i = 1; i < horizontal.size(); ++i)
 			{
-				const auto &ptV = vertical[i];
-				if (ptV.x >= length)
+				double dx = horizontal[i].x - horizontal[i - 1].x;
+				double dy = horizontal[i].y - horizontal[i - 1].y;
+				stations[i] = stations[i - 1] + std::sqrt(dx * dx + dy * dy);
+			}
+		}
+
+		size_t v = 0;
+		for (size_t i = 0; i < horizontal.size(); ++i)
+		{
+			if (i > 0)
+			{
+				// Vertical vertices strictly between the previous horizontal vertex and this one
+				double s0 = stations[i - 1];
+				double s1 = stations[i];
+				while (v < vertical.size() && vertical[v].x <= s0 + EPS_TINY)
 				{
-					double ratio = (length - lastVx) / (ptV.x - lastVx);
-					altitude = lastAlt * (1.0 - ratio) + ptV.y * ratio;
-					found = true;
-					break;
+					v++;
 				}
-				lastAlt = ptV.y;
-				lastVx = ptV.x;
+				double lastInserted = s0;
+				while (v < vertical.size() && vertical[v].x < s1 - EPS_TINY)
+				{
+					double s = vertical[v].x;
+					if (s > lastInserted + EPS_TINY)
+					{
+						double ratio = (s - s0) / (s1 - s0);
+						glm::dvec3 pt = horizontal[i - 1] * (1.0 - ratio) + horizontal[i] * ratio;
+						curve3D.emplace_back(pt.x, VerticalElevationAt(vertical, s), -pt.y);
+						lastInserted = s;
+					}
+					v++;
+				}
 			}
 
-			if (!found)
-			{
-				altitude = vertical.back().y; // If length exceeds vertical range, use last known altitude
-			}
-
-			curve3D.emplace_back(ptH.x, altitude, -ptH.y);
+			const auto &ptH = horizontal[i];
+			curve3D.emplace_back(ptH.x, VerticalElevationAt(vertical, stations[i]), -ptH.y);
 		}
 
 		return curve3D;
+	}
+
+	// Distance along the alignment of every vertex of the horizontal layer, given its segments as polylines.
+	// Within each segment the vertices are spaced by their chords, scaled so that the segment adds up to its
+	// nominal length (`segmentLengths[j]`, ignored when not positive). Gaps between segments add nothing.
+	inline std::vector<double> GetAlignmentStations(
+		const std::vector<std::vector<glm::dvec3>> &segments,
+		const std::vector<double> &segmentLengths)
+	{
+		std::vector<double> stations;
+		double station = 0.0;
+		for (size_t j = 0; j < segments.size(); ++j)
+		{
+			const auto &pts = segments[j];
+			double chords = 0.0;
+			for (size_t k = 1; k < pts.size(); ++k)
+			{
+				chords += glm::distance(glm::dvec2(pts[k]), glm::dvec2(pts[k - 1]));
+			}
+			double scale = 1.0;
+			if (j < segmentLengths.size() && segmentLengths[j] > 0 && chords > EPS_TINY)
+			{
+				scale = segmentLengths[j] / chords;
+			}
+			for (size_t k = 0; k < pts.size(); ++k)
+			{
+				if (k > 0)
+				{
+					station += glm::distance(glm::dvec2(pts[k]), glm::dvec2(pts[k - 1])) * scale;
+				}
+				stations.push_back(station);
+			}
+		}
+		return stations;
 	}
 
 	inline Curve GetEllipseCurve(float radiusX, float radiusY, int numSegments, glm::dmat3 placement = glm::dmat3(1), double startRad = 0, double endRad = CONST_PI * 2, bool swap = true, bool normalToCenterEnding = false)
@@ -415,11 +486,24 @@ namespace bimGeometry
 		return c;
 	}
 
-	inline std::vector<glm::dvec2> SolveParabola(uint16_t segments, [[maybe_unused]] glm::dvec2 startPoint, double HorizontalLength, double StartHeight, double StartGradient, double EndGradient)
+	// Points of a parabolic vertical curve, `segments` chords or more. With `maxSagitta` > 0, the chords are made short
+	// enough that none deviates from the parabola by more than `maxSagitta`: the sagitta of a chord of horizontal
+	// length h is |g1 - g0| * h^2 / (8 * L). The number of chords is capped at `maxSegments`.
+	inline std::vector<glm::dvec2> SolveParabola(uint16_t segments, [[maybe_unused]] glm::dvec2 startPoint, double HorizontalLength, double StartHeight, double StartGradient, double EndGradient, double maxSagitta = 0, uint16_t maxSegments = 4096)
 	{
 		std::vector<glm::dvec2> points;
 
 		double R = HorizontalLength / (EndGradient - StartGradient);
+
+		const double curvature = HorizontalLength > 0 ? std::abs(EndGradient - StartGradient) / HorizontalLength : 0;
+		if (maxSagitta > 0 && curvature > 0)
+		{
+			const double needed = std::ceil(HorizontalLength / std::sqrt(8 * maxSagitta / curvature));
+			if (needed > segments)
+			{
+				segments = static_cast<uint16_t>(std::min<double>(needed, std::max(segments, maxSegments)));
+			}
+		}
 
 		for (double i = 0; i <= segments; i++)
 		{
