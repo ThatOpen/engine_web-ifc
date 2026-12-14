@@ -3472,9 +3472,9 @@ p-locate@^4.1.0:
     p-limit "^2.2.0"
 
 p-map@^7.0.1, p-map@^7.0.4:
-  version "7.1.1"
-  resolved "https://registry.npmjs.org/p-map/-/p-map-7.1.1.tgz"
-  integrity sha512-6Lh3jQPLthYujSrlw6ccWXBGZTkoTCz27Hd92g79LH/kjAbgoEu0t442cCCNbegPSJsA0lwDX8z0bcKtkpA32g==
+  version "7.1.2"
+  resolved "https://registry.yarnpkg.com/p-map/-/p-map-7.1.2.tgz#1f6c242317ea89c4be7045a3a914f4fa4b2db395"
+  integrity sha512-pwkZBFsy3HUZPeQjWLqYeSxW7tZS+3sCitdRIaEgnib19IJOsZIlNfsKr7yHr9pYpJQTbTkzboRLvngjgjv7ag==
 
 p-timeout@^6.1.2:
   version "6.1.4"
