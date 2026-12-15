@@ -663,8 +663,7 @@ describe('write a large IFC file', () => {
             faces.push(face);
             ifcApi.WriteLine(newModelID, face);
             
-            fs.appendFileSync("test.ifc", ifcApi.SaveModel(newModelID)); 
-            fs.appendFileSync("test.ifc", "\n---------------------\n"); 
+            ifcApi.SaveModel(newModelID);
             ifcApi.CloseModel(newModelID)
         }
 
