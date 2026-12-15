@@ -2857,19 +2857,7 @@ namespace webifc::geometry
       auto getSegmentPlacement = [&]() -> const glm::dmat4& {
           if (!placementMatrix)
           {
-              if (params.applyParentPlacement)
-              {
-                  placementMatrix = GetLocalPlacement(placementID);
-              }
-              else
-              {
-                  const glm::dmat3 placement2D = GetAxis2Placement2D(placementID);
-                  placementMatrix = glm::dmat4(
-                      glm::dvec4(placement2D[0].x, placement2D[0].y, 0, 0),
-                      glm::dvec4(placement2D[1].x, placement2D[1].y, 0, 0),
-                      glm::dvec4(0, 0, 1, 0),
-                      glm::dvec4(placement2D[2].x, placement2D[2].y, 0, 1));
-              }
+              placementMatrix = GetLocalPlacement(placementID);
           }
           return *placementMatrix;
       };
@@ -3059,18 +3047,7 @@ namespace webifc::geometry
 
           // Update the end tangent of the composite curve
           glm::dvec3& tangent = curve.endTangent;
-          glm::dvec2 tangent2D(tangent.x, tangent.y);
-
-          // extract 2x2 rotation part of placement
-          glm::dmat2 rotation(
-              placement[0][0], placement[0][1],
-              placement[1][0], placement[1][1]);
-
-          // apply only rotation
-          tangent2D = rotation * tangent2D;
-
-          // assign back, dropping translation
-          tangent = glm::dvec3(tangent2D, 0);
+          tangent = glm::dmat3(placement) * tangent;
 
       }
       
