@@ -2913,24 +2913,43 @@ namespace webifc::geometry
       segmentParams.sameSense = -1;
       segmentParams.trimSense = trimSense;
 
-      const size_t curveTangentsOffset = curve.segmentStartTangents.size();
-      ComputeCurve(ParentCurveID, curve, segmentParams);
+      // Keep the trimmed start even if it coincides with the previous endpoint before placement.
+      IfcCurve segment;
+      ComputeCurve(ParentCurveID, segment, segmentParams);
+      auto& currentSegmentPoints = segment.points;
+      if (currentSegmentPoints.empty())
+      {
+          spdlog::error("[ComputeCurve()] IFCCURVESEGMENT {} has empty parent curve {}", expressID, ParentCurveID);
+          break;
+      }
+      curve.endTangent = segment.endTangent;
+      if (curve.endTangent == glm::dvec3(0))
+      {
+          // Use the last nonzero chord when the parent provides no analytic end tangent.
+          for (size_t i = currentSegmentPoints.size() - 1; i > 0; --i)
+          {
+              const glm::dvec3 chord = currentSegmentPoints.back() - currentSegmentPoints[i - 1];
+              if (glm::length(chord) > 1e-12)
+              {
+                  curve.endTangent = glm::normalize(chord);
+                  break;
+              }
+          }
+      }
+      glm::dmat3 tangentRotation(1.0);
       
       bool applyOwnPlacement = true;
       if (params.ignorePlacement) {
           applyOwnPlacement = false;
       }
 
-      std::vector<glm::dvec3> currentSegmentPoints(curve.points.begin() + curvePointsOffset, curve.points.end());
-      const bool anchorParentCurveStart = params.applyParentPlacement && !params.ignorePlacement && !currentSegmentPoints.empty();
-      const glm::dvec3 parentCurveStart = anchorParentCurveStart ? currentSegmentPoints.front() : glm::dvec3(0);
       glm::dvec3 currentStartTangent(0);
       if (currentSegmentPoints.size() > 1)
       {
           currentStartTangent = currentSegmentPoints[1] - currentSegmentPoints[0];
-          if (curve.segmentStartTangents.size() > curveTangentsOffset)
+          if (!segment.segmentStartTangents.empty())
           {
-              currentStartTangent = curve.segmentStartTangents.back();
+              currentStartTangent = segment.segmentStartTangents.front();
           }
       }
 
@@ -2976,6 +2995,7 @@ namespace webifc::geometry
                   rotation_matrix[0].y = std::sin(rotation_angle);
                   rotation_matrix[1].x = -std::sin(rotation_angle);
                   rotation_matrix[1].y = std::cos(rotation_angle);
+                  tangentRotation = rotation_matrix;
 
                   // Apply Rotation and Translation to all points
                   for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
@@ -3033,28 +3053,35 @@ namespace webifc::geometry
               placement[1] = glm::dvec4(0, 1, 0, 0);
               placement[2] = glm::dvec4(0, 0, 1, 0);
           }
-          for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
+          if (!params.applyParentPlacement && currentSegmentPoints.size() > 1)
           {
-              glm::dvec3& point = currentSegmentPoints[i];
-              glm::dvec3 localPoint = point;
-              if (anchorParentCurveStart)
-              {
-                  localPoint -= parentCurveStart;
-              }
-              const glm::dvec4 transformedPoint = placement * glm::dvec4(localPoint, 1.0);
-              point = glm::dvec3(transformedPoint);
+              // Align the trimmed start tangent with the local X axis before applying Placement.
+              const double startAngle = std::atan2(currentStartTangent.y, currentStartTangent.x);
+              placement = glm::rotate(placement, -startAngle, glm::dvec3(0, 0, 1));
+          }
+          const glm::dvec3 parentCurveStart = currentSegmentPoints.front();
+          for (auto& point : currentSegmentPoints)
+          {
+              point = glm::dvec3(placement * glm::dvec4(point - parentCurveStart, 1.0));
           }
 
           // Update the end tangent of the composite curve
-          glm::dvec3& tangent = curve.endTangent;
-          tangent = glm::dmat3(placement) * tangent;
-
+          tangentRotation = glm::dmat3(placement);
+          curve.endTangent = tangentRotation * curve.endTangent;
       }
       
-      // Re-write the globally aligned points back into the main curve storage
-      for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
+      for (const auto& tangent : segment.segmentStartTangents)
       {
-          curve.points[curvePointsOffset + i] = currentSegmentPoints[i];
+          curve.segmentStartTangents.push_back(tangentRotation * tangent);
+      }
+
+      // Add a shared endpoint only once and base arc indices on the resulting start index.
+      curve.Add(currentSegmentPoints.front());
+      const size_t segmentStartIndex = curve.points.size() - 1;
+      curve.points.insert(curve.points.end(), currentSegmentPoints.begin() + 1, currentSegmentPoints.end());
+      for (uint32_t index : segment.arcSegments)
+      {
+          curve.arcSegments.push_back(segmentStartIndex + index);
       }
 
       break;

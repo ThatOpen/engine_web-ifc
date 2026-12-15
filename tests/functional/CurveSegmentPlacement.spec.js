@@ -10,7 +10,7 @@ async function bounds(file) {
   const api = new IfcAPI();
   await api.Init();
   api.SetLogLevel(LogLevel.LOG_LEVEL_OFF);
-  const model = api.OpenModel(new Uint8Array(fs.readFileSync(path.join(fixtures, file))));
+  const model = api.OpenModel(new Uint8Array(fs.readFileSync(path.join(fixtures, file))), { CIRCLE_SEGMENTS: 24 });
   try {
     const ids = api.GetLineIDsWithType(model, IFCBUILDINGELEMENTPROXY);
     const mesh = api.GetFlatMesh(model, ids.get(0));
@@ -52,4 +52,10 @@ function assertBounds(actual, expected) {
 // IfcAxis2Placement3D puts its start at (10, 20, 5) with RefDirection +Z, so the disk runs upwards.
 test("composite curve segment with IfcAxis2Placement3D", async () => {
   assertBounds(await bounds("composite-3d-placement.ifc"), { min: [9.9, 19.9, 5], max: [10.1, 20.1, 7] });
+});
+
+// The 1 m IfcLine ends at (1, 0). The unit IfcCircle also starts at (1, 0) before placement.
+// Keep that point to align the arc along +X and end at (2, 1).
+test("composite curve segments start at their Placement", async () => {
+  assertBounds(await bounds("composite-line-arc.ifc"), { min: [0, -0.1, -0.1], max: [2.1, 1, 0.1] });
 });
