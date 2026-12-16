@@ -394,6 +394,59 @@ namespace
     }
 }
 
+    // IfcGeometry::AddGeometry drops a triangle whose cross product is not above
+    // toleranceAddFace. Simplify can leave such a cap: a triangle whose third
+    // vertex lies on its longest edge. Dropping it opens the solid at a
+    // T-junction, so flip that edge into the neighbouring triangle instead. This
+    // splits the neighbour at the vertex and keeps the surface closed.
+    void FlipCaps(const manifold::MeshGL64 &mesh, std::vector<Index> &triangles)
+    {
+        const auto degenerate = [&](Index a, Index b, Index c)
+        {
+            const auto pa = Position(mesh, a);
+            return glm::length(glm::cross(Position(mesh, b)-pa, Position(mesh, c)-pa)) <= bimGeometry::toleranceAddFace;
+        };
+        const size_t count = triangles.size()/3;
+        for (int pass = 0; pass < 8; ++pass)
+        {
+            std::vector<size_t> caps;
+            for (size_t t = 0; t < count; ++t)
+                if (degenerate(triangles[3*t], triangles[3*t+1], triangles[3*t+2])) caps.push_back(t);
+            if (caps.empty()) return;
+            std::map<Edge, size_t> owner;
+            for (size_t t = 0; t < count; ++t)
+                for (int i = 0; i < 3; ++i) owner[{triangles[3*t+i], triangles[3*t+(i+1)%3]}] = t;
+            std::vector<bool> changed(count, false);
+            bool flipped = false;
+            for (const auto t : caps)
+            {
+                if (changed[t]) continue;
+                int longest = 0;
+                double length = -1;
+                for (int i = 0; i < 3; ++i)
+                {
+                    const double l = glm::length(Position(mesh, triangles[3*t+(i+1)%3])-Position(mesh, triangles[3*t+i]));
+                    if (l > length) { length = l; longest = i; }
+                }
+                const Index a = triangles[3*t+longest], b = triangles[3*t+(longest+1)%3], c = triangles[3*t+(longest+2)%3];
+                const auto pa = Position(mesh, a), ab = Position(mesh, b)-pa;
+                const double along = glm::dot(Position(mesh, c)-pa, ab)/glm::dot(ab, ab);
+                if (!(along > 0 && along < 1)) continue;
+                const auto neighbour = owner.find({b, a});
+                if (neighbour == owner.end() || changed[neighbour->second]) continue;
+                const size_t u = neighbour->second;
+                Index d = a;
+                for (int i = 0; i < 3; ++i)
+                    if (triangles[3*u+i] != a && triangles[3*u+i] != b) d = triangles[3*u+i];
+                if (d == a || d == c || degenerate(a, d, c) || degenerate(d, b, c)) continue;
+                triangles[3*t] = a; triangles[3*t+1] = d; triangles[3*t+2] = c;
+                triangles[3*u] = d; triangles[3*u+1] = b; triangles[3*u+2] = c;
+                changed[t] = changed[u] = flipped = true;
+            }
+            if (!flipped) return;
+        }
+    }
+
     bool TryManifoldBoolean(const IfcGeometry &first, const std::vector<IfcGeometry> &cutters,
         const std::string &operation, IfcGeometry &result, double tolerance, double sheetThickness)
     {
@@ -474,12 +527,12 @@ namespace
             }
             const auto mesh = solid.GetMeshGL64();
             if (mesh.NumTri() > std::numeric_limits<uint32_t>::max()/3) return false;
+            std::vector<Index> triangles(mesh.triVerts.begin(), mesh.triVerts.end());
+            FlipCaps(mesh, triangles);
             IfcGeometry output;
-            for (size_t i = 0; i < mesh.triVerts.size(); i += 3)
+            for (size_t i = 0; i < triangles.size(); i += 3)
             {
-                const auto point = [&](Index index)
-                { const auto p = mesh.numProp*index; return glm::dvec3(mesh.vertProperties[p], mesh.vertProperties[p+1], mesh.vertProperties[p+2]); };
-                const auto a = point(mesh.triVerts[i]), b = point(mesh.triVerts[i+1]), c = point(mesh.triVerts[i+2]);
+                const auto a = Position(mesh, triangles[i]), b = Position(mesh, triangles[i+1]), c = Position(mesh, triangles[i+2]);
                 auto normal = glm::cross(b-a,c-a);
                 const auto length = glm::length(normal);
                 if (length > 0) normal /= length;
