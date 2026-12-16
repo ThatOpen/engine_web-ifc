@@ -29,6 +29,13 @@ test("S escape: non-breaking space", async () => {
   await api.Init();
   assert.equal(api.DecodeText("\\S\\ "), "\xA0");
 });
+test("X4 escape: characters outside the BMP", async () => {
+  const api = new w.IfcAPI();
+  await api.Init();
+  assert.equal(api.EncodeText("\u{1F600}"), "\\X4\\0001F600\\X0\\");
+  assert.equal(api.EncodeText("\xD5\u{1F600}\xE4"), "\\X4\\000000D50001F600000000E4\\X0\\");
+  assert.equal(api.EncodeText("\xD5\xE4"), "\\X2\\00D500E4\\X0\\");
+});
 for (const encoded of ["\\X2\\00\\X0\\", "\\X2\\D800\\X0\\", "\\X4\\00110000\\X0\\", "\\X2\\00", "\\X2\\GGGG\\X0\\"]) test("reject invalid escape " + encoded, async () => {
   const api = new w.IfcAPI();
   await api.Init();

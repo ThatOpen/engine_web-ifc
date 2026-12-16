@@ -47,7 +47,8 @@ export function generatePropAssignment(p: Prop, i:number, types:Type[],schemaNam
         content = 'v['+i+']?.map((p:any) =>  ';
 
         if (p.dimensions > 1) content+="p?.map((p:any) =>";
-        content+='(p?.value ?? undefined) !== undefined && p?.value!==\'\' ?';
+        // An empty string inside an aggregate is a value: STEP has no unset element in a list
+        content+='(p?.value ?? undefined) !== undefined ?';
         if (type?.isSelect){
             let isEntitySelect = type?.values.some(refType => types.findIndex( t => t.name==refType)==-1);
             if (isEntitySelect) content+='new Handle(p.value, '+schemaNo+', p)';

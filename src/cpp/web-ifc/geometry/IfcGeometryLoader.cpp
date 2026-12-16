@@ -833,6 +833,7 @@ namespace webifc::geometry
       }
       }
 
+      alignmentCurve.segmentLength = SegmentLength;
       break;
     }
     case schema::IFCALIGNMENTVERTICALSEGMENT:
@@ -926,7 +927,9 @@ namespace webifc::geometry
 
         glm::dvec2 StartPoint(StartDistAlong, StartHeight);
 
-        std::vector<glm::dvec2> points = bimGeometry::SolveParabola(_circleSegments, StartPoint, HorizontalLength, StartHeight, StartGradient, EndGradient);
+        // Chords at most 1 mm off the parabola (heights are in model units)
+        const double maxSagitta = 0.001 / _cache.GetLinearScalingFactor();
+        std::vector<glm::dvec2> points = bimGeometry::SolveParabola(_circleSegments, StartPoint, HorizontalLength, StartHeight, StartGradient, EndGradient, maxSagitta);
 
         glm::dvec2 desp = glm::dvec2(StartPoint.x - points[0].x, StartPoint.y - points[0].y);
 
@@ -1492,12 +1495,16 @@ namespace webifc::geometry
 
       _loader.MoveToArgumentOffset(expressID, 2);
       uint32_t CurveRef = _loader.GetRefArgument();
+      // SameSense false: the edge runs from its start to its end vertex against the curve's direction,
+      // which picks the other arc of a closed curve between the two vertices
+      _loader.MoveToArgumentOffset(expressID, 3);
+      const bool edgeSameSense = _loader.GetStringArgument() != "F";
       IfcCurve curve;
-      
+
       edgeParams.dimensions = 3;
       edgeParams.edge = true;
       edgeParams.sameSense = -1;
-      edgeParams.trimSense = TRIM_SENSE_SAME;
+      edgeParams.trimSense = edgeSameSense ? TRIM_SENSE_SAME : TRIM_SENSE_REVERSE;
       
       ComputeCurve(CurveRef, curve, edgeParams);
 
@@ -2391,6 +2398,18 @@ namespace webifc::geometry
             }
         }
 
+        // Parameter (in degrees) of a trimming point given in the curve's frame. For an ellipse it is the angle of
+        // the point scaled to the unit circle, not its polar angle; a circle keeps the plain polar angle.
+        auto EllipseParameterDegrees = [](double x, double y, double r1, double r2)
+        {
+            if (r1 != r2 && r1 > 0 && r2 > 0)
+            {
+                x /= r1;
+                y /= r2;
+            }
+            return VectorToAngle2D(x, y); // degrees
+        };
+
         // Initialize trimming parameters
         double startRad = 0.0;
         double endRad = 2.0 * CONST_PI;
@@ -2430,10 +2449,10 @@ namespace webifc::geometry
                     }
                     double xx = params.trimStart.pos.x - placement[2].x;  // not sure if rotation can be ignored here...
                     double yy = params.trimStart.pos.y - placement[2].y;
-                    startRad = VectorToAngle2D(xx, yy) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
+                    startRad = EllipseParameterDegrees(xx, yy, radius1, radius2) * CONST_PI / 180.0;
                     xx = params.trimEnd.pos.x - placement[2].x;
                     yy = params.trimEnd.pos.y - placement[2].y;
-                    endRad = VectorToAngle2D(xx, yy) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
+                    endRad = EllipseParameterDegrees(xx, yy, radius1, radius2) * CONST_PI / 180.0;
                 }
                 else if (dimensions == 3)
                 {
@@ -2450,8 +2469,8 @@ namespace webifc::geometry
                     double dyS = vecY.x * v1.x + vecY.y * v1.y + vecY.z * v1.z;
                     double dxE = vecX.x * v2.x + vecX.y * v2.y + vecX.z * v2.z;
                     double dyE = vecY.x * v2.x + vecY.y * v2.y + vecY.z * v2.z;
-                    startRad = VectorToAngle2D(dxS, dyS) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
-                    endRad = VectorToAngle2D(dxE, dyE) * CONST_PI / 180.0;  // VectorToAngle2D returns degrees
+                    startRad = EllipseParameterDegrees(dxS, dyS, radius1, radius2) * CONST_PI / 180.0;
+                    endRad = EllipseParameterDegrees(dxE, dyE, radius1, radius2) * CONST_PI / 180.0;
                 }
             }
         }
@@ -2516,8 +2535,10 @@ namespace webifc::geometry
             }
         }
         curve.arcSegments.push_back(curve.points.size());
+        const bool fullCircle = std::abs(std::abs(openingAngleRad) - 2 * CONST_PI) < 1e-12;
         int numPointsCurrentArc = _circleSegments;
-        numPointsCurrentArc = std::max(numPointsCurrentArc, 4);
+        // A full circle has _circleSegments sides and repeats its first point at the end.
+        numPointsCurrentArc = fullCircle ? std::max(numPointsCurrentArc, 3) + 1 : std::max(numPointsCurrentArc, 4);
         double deltaAngle = openingAngleRad / (numPointsCurrentArc - 1);
         double angle = startRad;
         std::vector<glm::dvec3> points;
@@ -2568,7 +2589,8 @@ namespace webifc::geometry
             glm::dvec4 pos = position3D * glm::dvec4(vec, 1);
             exactEndPos = glm::dvec3(pos);
         }
-        points.back() = exactEndPos; // Overwrite last point with exact endpoint
+        // Overwrite last point with exact endpoint; a full circle closes on a copy of its first point.
+        points.back() = fullCircle ? points.front() : exactEndPos;
 
         // Compute exact tangent at startRad
         glm::dvec3 startTangent;
@@ -2835,19 +2857,7 @@ namespace webifc::geometry
       auto getSegmentPlacement = [&]() -> const glm::dmat4& {
           if (!placementMatrix)
           {
-              if (params.applyParentPlacement)
-              {
-                  placementMatrix = GetLocalPlacement(placementID);
-              }
-              else
-              {
-                  const glm::dmat3 placement2D = GetAxis2Placement2D(placementID);
-                  placementMatrix = glm::dmat4(
-                      glm::dvec4(placement2D[0].x, placement2D[0].y, 0, 0),
-                      glm::dvec4(placement2D[1].x, placement2D[1].y, 0, 0),
-                      glm::dvec4(0, 0, 1, 0),
-                      glm::dvec4(placement2D[2].x, placement2D[2].y, 0, 1));
-              }
+              placementMatrix = GetLocalPlacement(placementID);
           }
           return *placementMatrix;
       };
@@ -2903,24 +2913,43 @@ namespace webifc::geometry
       segmentParams.sameSense = -1;
       segmentParams.trimSense = trimSense;
 
-      const size_t curveTangentsOffset = curve.segmentStartTangents.size();
-      ComputeCurve(ParentCurveID, curve, segmentParams);
+      // Keep the trimmed start even if it coincides with the previous endpoint before placement.
+      IfcCurve segment;
+      ComputeCurve(ParentCurveID, segment, segmentParams);
+      auto& currentSegmentPoints = segment.points;
+      if (currentSegmentPoints.empty())
+      {
+          spdlog::error("[ComputeCurve()] IFCCURVESEGMENT {} has empty parent curve {}", expressID, ParentCurveID);
+          break;
+      }
+      curve.endTangent = segment.endTangent;
+      if (curve.endTangent == glm::dvec3(0))
+      {
+          // Use the last nonzero chord when the parent provides no analytic end tangent.
+          for (size_t i = currentSegmentPoints.size() - 1; i > 0; --i)
+          {
+              const glm::dvec3 chord = currentSegmentPoints.back() - currentSegmentPoints[i - 1];
+              if (glm::length(chord) > 1e-12)
+              {
+                  curve.endTangent = glm::normalize(chord);
+                  break;
+              }
+          }
+      }
+      glm::dmat3 tangentRotation(1.0);
       
       bool applyOwnPlacement = true;
       if (params.ignorePlacement) {
           applyOwnPlacement = false;
       }
 
-      std::vector<glm::dvec3> currentSegmentPoints(curve.points.begin() + curvePointsOffset, curve.points.end());
-      const bool anchorParentCurveStart = params.applyParentPlacement && !params.ignorePlacement && !currentSegmentPoints.empty();
-      const glm::dvec3 parentCurveStart = anchorParentCurveStart ? currentSegmentPoints.front() : glm::dvec3(0);
       glm::dvec3 currentStartTangent(0);
       if (currentSegmentPoints.size() > 1)
       {
           currentStartTangent = currentSegmentPoints[1] - currentSegmentPoints[0];
-          if (curve.segmentStartTangents.size() > curveTangentsOffset)
+          if (!segment.segmentStartTangents.empty())
           {
-              currentStartTangent = curve.segmentStartTangents.back();
+              currentStartTangent = segment.segmentStartTangents.front();
           }
       }
 
@@ -2966,6 +2995,7 @@ namespace webifc::geometry
                   rotation_matrix[0].y = std::sin(rotation_angle);
                   rotation_matrix[1].x = -std::sin(rotation_angle);
                   rotation_matrix[1].y = std::cos(rotation_angle);
+                  tangentRotation = rotation_matrix;
 
                   // Apply Rotation and Translation to all points
                   for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
@@ -3023,39 +3053,35 @@ namespace webifc::geometry
               placement[1] = glm::dvec4(0, 1, 0, 0);
               placement[2] = glm::dvec4(0, 0, 1, 0);
           }
-          for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
+          if (!params.applyParentPlacement && currentSegmentPoints.size() > 1)
           {
-              glm::dvec3& point = currentSegmentPoints[i];
-              glm::dvec3 localPoint = point;
-              if (anchorParentCurveStart)
-              {
-                  localPoint -= parentCurveStart;
-              }
-              const glm::dvec4 transformedPoint = placement * glm::dvec4(localPoint, 1.0);
-              point = glm::dvec3(transformedPoint);
+              // Align the trimmed start tangent with the local X axis before applying Placement.
+              const double startAngle = std::atan2(currentStartTangent.y, currentStartTangent.x);
+              placement = glm::rotate(placement, -startAngle, glm::dvec3(0, 0, 1));
+          }
+          const glm::dvec3 parentCurveStart = currentSegmentPoints.front();
+          for (auto& point : currentSegmentPoints)
+          {
+              point = glm::dvec3(placement * glm::dvec4(point - parentCurveStart, 1.0));
           }
 
           // Update the end tangent of the composite curve
-          glm::dvec3& tangent = curve.endTangent;
-          glm::dvec2 tangent2D(tangent.x, tangent.y);
-
-          // extract 2x2 rotation part of placement
-          glm::dmat2 rotation(
-              placement[0][0], placement[0][1],
-              placement[1][0], placement[1][1]);
-
-          // apply only rotation
-          tangent2D = rotation * tangent2D;
-
-          // assign back, dropping translation
-          tangent = glm::dvec3(tangent2D, 0);
-
+          tangentRotation = glm::dmat3(placement);
+          curve.endTangent = tangentRotation * curve.endTangent;
       }
       
-      // Re-write the globally aligned points back into the main curve storage
-      for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
+      for (const auto& tangent : segment.segmentStartTangents)
       {
-          curve.points[curvePointsOffset + i] = currentSegmentPoints[i];
+          curve.segmentStartTangents.push_back(tangentRotation * tangent);
+      }
+
+      // Add a shared endpoint only once and base arc indices on the resulting start index.
+      curve.Add(currentSegmentPoints.front());
+      const size_t segmentStartIndex = curve.points.size() - 1;
+      curve.points.insert(curve.points.end(), currentSegmentPoints.begin() + 1, currentSegmentPoints.end());
+      for (uint32_t index : segment.arcSegments)
+      {
+          curve.arcSegments.push_back(segmentStartIndex + index);
       }
 
       break;

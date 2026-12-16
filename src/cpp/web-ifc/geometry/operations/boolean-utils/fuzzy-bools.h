@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <limits>
+
 #include "geometry.h"
 #include "shared-position.h"
 #include "clip-mesh.h"
@@ -16,8 +19,40 @@ namespace fuzzybools
 		_BOOLSTATUS = BOOLSTATUS;
 	}
 
+	// The plane intersection tolerance is a distance in model units. A setting that is large compared with the
+	// operands makes almost every plane-plane intersection line cross almost every segment, which multiplies the
+	// shared points and the time without improving the result. For one boolean it is therefore limited to
+	// PLANE_INTERSECTION_MAX_RELATIVE of the smallest non-zero bounding-box dimension of its operands, but never
+	// below the library default (or the setting, if that is smaller), so default and finer settings are unchanged.
+	constexpr double PLANE_INTERSECTION_MAX_RELATIVE = 1.0E-03;
+	constexpr double PLANE_INTERSECTION_LIBRARY_DEFAULT = 1.0E-04;
+
+	struct ScopedPlaneIntersectionTolerance
+	{
+		double saved;
+		ScopedPlaneIntersectionTolerance(const Geometry &A, const Geometry &B) : saved(_TOLERANCE_PLANE_INTERSECTION)
+		{
+			double smallest = std::numeric_limits<double>::max();
+			for (const Geometry *g : {&A, &B})
+			{
+				if (g->numPoints == 0) continue;
+				const AABB box = g->GetAABB();
+				for (int k = 0; k < 3; k++)
+				{
+					const double size = box.max[k] - box.min[k];
+					if (size > 0) smallest = std::min(smallest, size);
+				}
+			}
+			if (smallest == std::numeric_limits<double>::max()) return;
+			const double floor = std::min(saved, PLANE_INTERSECTION_LIBRARY_DEFAULT);
+			_TOLERANCE_PLANE_INTERSECTION = std::max(floor, std::min(saved, PLANE_INTERSECTION_MAX_RELATIVE * smallest));
+		}
+		~ScopedPlaneIntersectionTolerance() { _TOLERANCE_PLANE_INTERSECTION = saved; }
+	};
+
 	inline Geometry Subtract(const Geometry &A, const Geometry &B)
 	{
+		ScopedPlaneIntersectionTolerance tolerance(A, B);
 		fuzzybools::SharedPosition sp;
 		sp.Construct(A, B, false);
 
@@ -35,6 +70,7 @@ namespace fuzzybools
 
 	inline Geometry Union(const Geometry &A, const Geometry &B)
 	{
+		ScopedPlaneIntersectionTolerance tolerance(A, B);
 		fuzzybools::SharedPosition sp;
 		sp.Construct(A, B, true);
 

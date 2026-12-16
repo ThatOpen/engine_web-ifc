@@ -3,6 +3,7 @@
 // http://www.steptools.com/stds/step/IS_final_p21e3.html
 
 
+#include <algorithm>
 #include <vector>
 #include <string>
 #include <sstream>
@@ -46,8 +47,15 @@ namespace webifc::parsing {
     void encodeCharacters(std::ostringstream &stream,std::string &data) 
     {
 		std::u16string utf16 = utf16_from_utf8(data);
-        stream << "\\X2\\" << std::hex <<std::setfill('0') << std::uppercase;
-        for (char16_t uC : utf16) stream << std::setw(4) << static_cast<int>(uC);
+        // \X2\ holds only BMP characters; a surrogate pair means the run must be written as \X4\.
+        const bool x4 = std::any_of(utf16.begin(), utf16.end(), [](char16_t uC) { return uC >= 0xD800 && uC <= 0xDFFF; });
+        stream << (x4 ? "\\X4\\" : "\\X2\\") << std::hex <<std::setfill('0') << std::uppercase;
+        for (size_t i = 0; i < utf16.size(); ++i)
+        {
+            uint32_t code = utf16[i];
+            if (code >= 0xD800 && code <= 0xDBFF) code = 0x10000 + ((code - 0xD800) << 10) + (utf16[++i] - 0xDC00);
+            stream << std::setw(x4 ? 8 : 4) << code;
+        }
         stream << std::dec<< std::setw(0) << "\\X0\\";
     }
 

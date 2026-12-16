@@ -11,6 +11,7 @@
 #include <string_view>
 #include <cstring>
 #include <cstdint>
+#include <algorithm>
  
 namespace webifc::parsing
 {
@@ -33,8 +34,12 @@ namespace webifc::parsing
 
   // Length prefix of a BINARY token. Embedded STEP binary literals (e.g. textures) can exceed 65535 characters.
   using BinaryLength = uint32_t;
-  
-  
+
+  // Rounding of token chunk sizes fitted to a small source, and the read size of the line counting pass
+  constexpr size_t CHUNK_ROUNDING = 1 << 20;
+  constexpr size_t COUNT_BUFFER_SIZE = 1 << 20;
+
+
   class IfcTokenStream 
   {
       public:
@@ -137,6 +142,8 @@ namespace webifc::parsing
             inline size_t GetRef() { return _startRef + _pointer; }
             inline char Get() { return _pointer < _currentSize ? _buffer[_pointer] : 0; }
             inline size_t GetNoLines() { return noLines; }
+            // Size of the source in bytes, measured while counting lines; 0 when unknown (stream sources)
+            inline size_t GetFileSize() { return fileSize; }
 
           private:
             void load();
@@ -148,6 +155,7 @@ namespace webifc::parsing
             size_t _startRef=0;
             char * _buffer;
             size_t noLines=0;
+            size_t fileSize=0;
             bool _fromStream;
         };
         class IfcTokenChunk

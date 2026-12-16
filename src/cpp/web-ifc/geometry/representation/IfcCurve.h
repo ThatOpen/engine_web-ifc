@@ -21,6 +21,8 @@ namespace webifc::geometry {
 		glm::dvec3 endTangent = glm::dvec3(0,0,0);
 		// Stores the precise analytic tangent for the start of each segment, in case of IfcCurveSegment
 		std::vector<glm::dvec3> segmentStartTangents;
+		// Nominal length of an alignment segment (distance along), 0 if unknown
+		double segmentLength = 0;
 
 		glm::dvec2 Get2d(size_t i) const;
 		glm::dvec3 Get3d(size_t i) const;

@@ -48,7 +48,7 @@ for (const schema of ["ifc2x3", "ifc4", "ifc4x3_add2"]) {
   }
 }
 
-test.each([0, 3, 4])("shared circle helper: minimum samples %i", async segments => {
+test.each([0, 2, 3])("shared circle helper: minimum samples %i", async segments => {
   const text = fs.readFileSync(new URL("./fixtures/primitives-and-voids/ifc4-circle.ifc", require("node:url").pathToFileURL(__filename).href), "utf8");
   await check(text, 12 * Math.sqrt(3), segments);
 });

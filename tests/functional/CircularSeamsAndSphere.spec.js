@@ -50,7 +50,7 @@ async function check(text, expected, segments = 96) {
 }
 for (const schema of ["ifc2x3", "ifc4", "ifc4x3_add2"]) {
   // IFC2X3 primitive wrappers require the separate CsgSolid dispatch change.
-  const profiles = [["circle", 16 * Math.PI], ["hollow-circle", 7 * Math.PI], ["ellipse", 8 * Math.PI]];
+  const profiles = [["circle", 16 * Math.PI], ["hollow-circle", 7 * Math.PI], ["ellipse", 8 * Math.PI], ["circle-curve", 16 * Math.PI], ["hollow-circle-curve", 7 * Math.PI], ["ellipse-curve", 8 * Math.PI]];
   const shapes = schema === "ifc2x3" ? profiles : [["sphere", 32 * Math.PI / 3], ["cylinder", 16 * Math.PI], ...profiles];
   for (const [name, volume] of shapes) {
     test(`${schema}: closed ${name}`, async () => check(fs.readFileSync(new URL(`./fixtures/circular-seams-and-sphere/${schema}-${name}.ifc`, require("node:url").pathToFileURL(__filename).href), "utf8"), volume));
@@ -62,8 +62,9 @@ test("sphere placement is applied exactly once", async () => {
   for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) assert.ok(Math.abs(bounds[i][j] - ([10, 20, 30][i] + (j ? 2 : -2))) < 1e-5);
 });
 
-test.each([0, 1, 2, 3, 4])("full circles retain three unique vertices at CIRCLE_SEGMENTS=%i", async segments => {
-  for (const [name, volume] of [["circle", 12 * Math.sqrt(3)], ["ellipse", 6 * Math.sqrt(3)], ["hollow-circle", 21 * Math.sqrt(3) / 4]]) {
+test.each([0, 1, 2, 3, 4, 6])("full circles have CIRCLE_SEGMENTS sides, at least three, at CIRCLE_SEGMENTS=%i", async segments => {
+  const sides = Math.max(3, segments), polygon = sides / 2 * Math.sin(2 * Math.PI / sides);
+  for (const [name, volume] of [["circle", 16 * polygon], ["ellipse", 8 * polygon], ["hollow-circle", 7 * polygon], ["circle-curve", 16 * polygon], ["ellipse-curve", 8 * polygon], ["hollow-circle-curve", 7 * polygon]]) {
     const text = fs.readFileSync(new URL(`./fixtures/circular-seams-and-sphere/ifc4-${name}.ifc`, require("node:url").pathToFileURL(__filename).href), "utf8");
     await check(text, volume, segments);
   }

@@ -84,6 +84,11 @@ tsSchema.push('function TypeInitialiser(schema:number,tapeItem:any) {');
 tsSchema.push('if (Array.isArray(tapeItem)) tapeItem.map((p:any)=>TypeInitialiser(schema,p));');
 tsSchema.push('if (tapeItem.typecode) return TypeInitialisers[schema][tapeItem.typecode](tapeItem.value); return tapeItem.value;');
 tsSchema.push('}');
+// A redeclared DERIVE attribute is written as '*' and does not reach the raw line data. Some files write it as '$'
+// or a value instead, giving one argument more per such attribute: drop those so the rest is not shifted.
+tsSchema.push('function SkipDerived(v:any[], total:number, derived:number[]): any[] {');
+tsSchema.push('return v.length === total ? v.filter((_:any, k:number) => !derived.includes(k)) : v;');
+tsSchema.push('}');
 tsSchema.push('function Labelise(tapeItem:any): any {');
 tsSchema.push('if ((tapeItem ?? undefined) === undefined || tapeItem instanceof Handle || tapeItem.label) return tapeItem;');
 tsSchema.push('if (Array.isArray(tapeItem)) return tapeItem.map((p)=>Labelise(p));');
@@ -140,7 +145,12 @@ for (var i = 0; i < files.length; i++) {
   for (var x=0; x < entities.length; x++) 
   {
     let constructorArray = entities[x].derivedProps.filter(j => !entities[x].ifcDerivedProps.includes(j.name));
-    tsSchema.push(`${crc32(entities[x].name.toUpperCase(),crcTable)}:(${constructorArray.length==0? '_:any' :'v:any[]'})=>new ${schemaNameClean}.${entities[x].name}(${entities[x].derivedProps.filter(j => !entities[x].ifcDerivedProps.includes(j.name)).map((p, j) => generatePropAssignment(p,j,types,schemaNameClean,i)).join(", ")}),`);
+    let derivedPositions = entities[x].derivedProps.map((p, k) => entities[x].ifcDerivedProps.includes(p.name) ? k : -1).filter(k => k >= 0);
+    let constructorCall = `new ${schemaNameClean}.${entities[x].name}(${constructorArray.map((p, j) => generatePropAssignment(p,j,types,schemaNameClean,i)).join(", ")})`;
+    if (constructorArray.length > 0 && derivedPositions.length > 0)
+      tsSchema.push(`${crc32(entities[x].name.toUpperCase(),crcTable)}:(v:any[])=>{v=SkipDerived(v,${entities[x].derivedProps.length},[${derivedPositions.join(",")}]);return ${constructorCall}},`);
+    else
+      tsSchema.push(`${crc32(entities[x].name.toUpperCase(),crcTable)}:(${constructorArray.length==0? '_:any' :'v:any[]'})=>${constructorCall},`);
   }
   tsSchema.push('}');
   

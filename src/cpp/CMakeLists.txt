@@ -37,7 +37,7 @@ set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
 
 # download the external projects and save their paths
 Message("Downloading FastFloat")
-FetchContent_Declare(fastfloat GIT_REPOSITORY "https://github.com/fastfloat/fast_float" GIT_TAG "517e6b8e008341fc4ebf80cc709d8b51610a888e" SOURCE_SUBDIR "../")
+FetchContent_Declare(fastfloat GIT_REPOSITORY "https://github.com/fastfloat/fast_float" GIT_TAG "7b546290044a3ad1f44ca7a36f42356048cc4f57" SOURCE_SUBDIR "../")
 FetchContent_MakeAvailable(fastfloat)
 
 Message("Downloading TinyNURBS")
@@ -69,7 +69,7 @@ FetchContent_Declare(stduuid GIT_REPOSITORY "https://github.com/mariusbancila/st
 FetchContent_MakeAvailable(stduuid)
 
 Message("Downloading unordered_dense")
-FetchContent_Declare(unordered_dense GIT_REPOSITORY "https://github.com/martinus/unordered_dense" GIT_TAG "7c58a8b7a48e790fe72f6508eb3b46317cbba9d5" SOURCE_SUBDIR "../")
+FetchContent_Declare(unordered_dense GIT_REPOSITORY "https://github.com/martinus/unordered_dense" GIT_TAG "6d8ee70d02c1aed774c0070129ced6e71dfaccbd" SOURCE_SUBDIR "../")
 FetchContent_MakeAvailable(unordered_dense)
 
 set(MANIFOLD_CROSS_SECTION OFF CACHE BOOL "" FORCE)
@@ -275,6 +275,8 @@ if(NOT EMSCRIPTEN)
 		"./test/solid_classification_test.cpp"
 		"./test/boolean_intersection_test.cpp"
 		"./test/manifold_boolean_test.cpp"
+		"./test/parabola_sagitta_test.cpp"
+		"./test/bspline_curve_test.cpp"
 	)
 	param_setter(web-ifc-test)
 	target_include_directories(web-ifc-test PUBLIC ${tinycpptest_SOURCE_DIR}/Sources)
