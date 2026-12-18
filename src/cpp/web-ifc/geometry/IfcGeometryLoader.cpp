@@ -3575,7 +3575,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double xdim = _loader.GetDoubleArgument();
       double ydim = _loader.GetDoubleArgument();
 
@@ -3603,7 +3603,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double xdim = _loader.GetDoubleArgument();
       double ydim = _loader.GetDoubleArgument();
       double thickness = _loader.GetDoubleArgument();
@@ -3663,7 +3663,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double radiusX = _loader.GetDoubleArgument();
       double radiusY = _loader.GetDoubleArgument();
 
@@ -4052,7 +4052,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double bottomXDim = _loader.GetDoubleArgument();
       double topXDim = _loader.GetDoubleArgument();
       double yDim = _loader.GetDoubleArgument();
