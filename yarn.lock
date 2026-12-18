@@ -63,18 +63,7 @@
     json5 "^2.2.3"
     semver "^6.3.1"
 
-"@babel/generator@^7.27.5", "@babel/generator@^7.29.17":
-  version "7.29.17"
-  resolved "https://registry.yarnpkg.com/@babel/generator/-/generator-7.29.17.tgz#8eadeacf2f1225c736a1da261bcb8d627ddbe7d7"
-  integrity sha512-xjNUVINWex7s4U0vESYwa8ChCBnmvhCQ6nkAdnhM8WYPlhXvU9D9fPurOSYQLV4FwcNXacDkN/MWIPNHsTI2OA==
-  dependencies:
-    "@babel/parser" "^7.29.17"
-    "@babel/types" "^7.29.17"
-    "@jridgewell/gen-mapping" "^0.3.12"
-    "@jridgewell/trace-mapping" "^0.3.28"
-    jsesc "^3.0.2"
-
-"@babel/generator@^7.29.20":
+"@babel/generator@^7.27.5", "@babel/generator@^7.29.17", "@babel/generator@^7.29.20":
   version "7.29.20"
   resolved "https://registry.yarnpkg.com/@babel/generator/-/generator-7.29.20.tgz#4f27b63cd118b34cbd0966c2fee3899454340916"
   integrity sha512-CP+d9PAZ0DAhU0XitSac0Nv8867k1NdTyR1z/YLha+kKLpW+E7NPciCK4nvV7H7rebRxpiWPoawM6FFT/61Buw==
