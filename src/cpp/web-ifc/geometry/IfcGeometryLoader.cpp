@@ -2969,80 +2969,6 @@ namespace webifc::geometry
           }
       }
 
-      if (curvePointsOffset > 0)
-      {
-          // previous segment's end point for continuity check
-          glm::dvec3 previousSegmentEndPoint = curve.points[curvePointsOffset - 1];
-                    
-          bool connectTranslate = false;
-          if ((Transition.compare("CONTSAMEGRADIENTSAMECURVATURE") == 0 || Transition.compare("CONTSAMEGRADIENT") == 0))
-          {
-              // apply Transition Logic (Enforcing G1/G2 Continuity)
-              applyOwnPlacement = false;
-              connectTranslate = true;
-              if (currentSegmentPoints.size() > 1)
-              {
-                  glm::dvec3 currentSegmentStart = currentSegmentPoints[0];
-
-                  // Calculate Rotation Angle (in 2D, assuming Z=0/Z-axis is rotation axis)
-                  double angle_prev = std::atan2(previousEndTangent.y, previousEndTangent.x);
-                  double angle_curr = std::atan2(currentStartTangent.y, currentStartTangent.x);
-                  double rotation_angle = angle_prev - angle_curr;
-
-                  // Ensure rotation matrix is 3x3 for 2D curve points (with Z=1.0)
-                  glm::dmat3 rotation_matrix = glm::dmat3(1.0);
-                  rotation_matrix[0].x = std::cos(rotation_angle);
-                  rotation_matrix[0].y = std::sin(rotation_angle);
-                  rotation_matrix[1].x = -std::sin(rotation_angle);
-                  rotation_matrix[1].y = std::cos(rotation_angle);
-                  tangentRotation = rotation_matrix;
-
-                  // Apply Rotation and Translation to all points
-                  for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
-                  {
-                      glm::dvec3& point = currentSegmentPoints[i];
-
-                      // TRANSLATE points to the origin for rotation (Rotation must be around currentSegmentStart)
-                      glm::dvec3 relativePoint = point - currentSegmentStart;
-
-                      // ROTATE the points with dmat3 multiplication, assuming relativePoint is (x, y, 0). 
-                      // We need to convert relativePoint to a homogeneous vector (x, y, 1) for dmat3.
-                      glm::dvec3 rotatedPoint = rotation_matrix * glm::dvec3(relativePoint.x, relativePoint.y, 1.0);
-
-                      // TRANSLATE back from origin (move the rotated point back to P_curr_start)
-                      glm::dvec3 rotatedPointGlobal = glm::dvec3(rotatedPoint.x, rotatedPoint.y, 0.0) + currentSegmentStart;
-
-                      // TRANSLATE to final position (snap start point to P_prev)
-                      point = rotatedPointGlobal + (previousSegmentEndPoint - currentSegmentStart);
-                  }
-
-                  // Update the end tangent of the composite curve
-                  // The new end tangent is simply the original end tangent rotated by rotation_angle
-                  double angle_end = std::atan2(curve.endTangent.y, curve.endTangent.x);
-                  double angle_end_aligned = angle_end + rotation_angle;
-                  curve.endTangent.x = std::cos(angle_end_aligned);
-                  curve.endTangent.y = std::sin(angle_end_aligned);
-                  curve.endTangent.z = 0.0;
-              }
-          }
-
-		  if ((Transition.compare("CONTINUOUS") == 0 || connectTranslate) )  // will be done below anyway
-          {
-              applyOwnPlacement = false;
-              // Connect previous segment's end point to current segments start point
-              glm::dvec3 currentSegmentStartPoint = currentSegmentPoints[0];
-
-              // Compute the necessary translation to align the current segment's start point with the previous segment's end point.
-              glm::dvec3 translation = previousSegmentEndPoint - currentSegmentStartPoint;
-
-              // Apply translation to all points of the current segment
-              for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
-              {
-                  currentSegmentPoints[i] += translation;
-              }
-          }
-      }
-
       if (applyOwnPlacement)
       {
           glm::dmat4 placement = getSegmentPlacement();
@@ -3068,8 +2994,85 @@ namespace webifc::geometry
           // Update the end tangent of the composite curve
           tangentRotation = glm::dmat3(placement);
           curve.endTangent = tangentRotation * curve.endTangent;
+          currentStartTangent = tangentRotation * currentStartTangent;
       }
-      
+
+      if (curvePointsOffset > 0)
+      {
+          // previous segment's end point for continuity check
+          glm::dvec3 previousSegmentEndPoint = curve.points[curvePointsOffset - 1];
+                    
+          bool connectTranslate = false;
+          if ((Transition.compare("CONTSAMEGRADIENTSAMECURVATURE") == 0 || Transition.compare("CONTSAMEGRADIENT") == 0))
+          {
+              // apply Transition Logic (Enforcing G1/G2 Continuity)
+              connectTranslate = true;
+              if (currentSegmentPoints.size() > 1)
+              {
+                  glm::dvec3 currentSegmentStart = currentSegmentPoints[0];
+
+                  // Rotate the start tangent onto the previous end tangent in 3D: after Placement the
+                  // tangents can leave the XY plane, where an angle about Z is undefined.
+                  glm::dmat3 rotation_matrix = glm::dmat3(1.0);
+                  if (glm::length(currentStartTangent) > 1e-12 && glm::length(previousEndTangent) > 1e-12)
+                  {
+                      const glm::dvec3 from = glm::normalize(currentStartTangent);
+                      const glm::dvec3 to = glm::normalize(previousEndTangent);
+                      glm::dvec3 axis = glm::cross(from, to);
+                      // atan2 keeps nearly parallel tangents at a nearly zero angle, unlike acos of the dot product.
+                      const double angle = std::atan2(glm::length(axis), glm::dot(from, to));
+                      if (glm::length(axis) <= 1e-12 && glm::dot(from, to) < 0)
+                      {
+                          // Opposite tangents: any axis perpendicular to them gives the half turn.
+                          axis = glm::cross(from, glm::dvec3(0, 0, 1));
+                          if (glm::length(axis) <= 1e-12)
+                          {
+                              axis = glm::cross(from, glm::dvec3(0, 1, 0));
+                          }
+                      }
+                      if (glm::length(axis) > 1e-12)
+                      {
+                          rotation_matrix = glm::dmat3(glm::rotate(glm::dmat4(1.0), angle, glm::normalize(axis)));
+                      }
+                  }
+                  tangentRotation = rotation_matrix * tangentRotation;
+
+                  // Apply Rotation and Translation to all points
+                  for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
+                  {
+                      glm::dvec3& point = currentSegmentPoints[i];
+
+                      // TRANSLATE points to the origin for rotation (Rotation must be around currentSegmentStart)
+                      glm::dvec3 relativePoint = point - currentSegmentStart;
+
+                      // ROTATE the points around currentSegmentStart
+                      glm::dvec3 rotatedPoint = rotation_matrix * relativePoint;
+
+                      // TRANSLATE to final position (snap start point to P_prev)
+                      point = rotatedPoint + previousSegmentEndPoint;
+                  }
+
+                  // Update the end tangent of the composite curve
+                  curve.endTangent = rotation_matrix * curve.endTangent;
+              }
+          }
+
+		  if ((Transition.compare("CONTINUOUS") == 0 || connectTranslate) )  // will be done below anyway
+          {
+              // Connect previous segment's end point to current segments start point
+              glm::dvec3 currentSegmentStartPoint = currentSegmentPoints[0];
+
+              // Compute the necessary translation to align the current segment's start point with the previous segment's end point.
+              glm::dvec3 translation = previousSegmentEndPoint - currentSegmentStartPoint;
+
+              // Apply translation to all points of the current segment
+              for (size_t i = 0; i < currentSegmentPoints.size(); ++i)
+              {
+                  currentSegmentPoints[i] += translation;
+              }
+          }
+      }
+
       for (const auto& tangent : segment.segmentStartTangents)
       {
           curve.segmentStartTangents.push_back(tangentRotation * tangent);
@@ -3572,7 +3575,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double xdim = _loader.GetDoubleArgument();
       double ydim = _loader.GetDoubleArgument();
 
@@ -3600,7 +3603,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double xdim = _loader.GetDoubleArgument();
       double ydim = _loader.GetDoubleArgument();
       double thickness = _loader.GetDoubleArgument();
@@ -3660,7 +3663,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double radiusX = _loader.GetDoubleArgument();
       double radiusY = _loader.GetDoubleArgument();
 
@@ -4049,7 +4052,7 @@ namespace webifc::geometry
       profile.isConvex = true;
 
       _loader.MoveToArgumentOffset(expressID, 2);
-      uint32_t placementID = _loader.GetRefArgument();
+      uint32_t placementID = _loader.GetOptionalRefArgument();
       double bottomXDim = _loader.GetDoubleArgument();
       double topXDim = _loader.GetDoubleArgument();
       double yDim = _loader.GetDoubleArgument();

@@ -28,22 +28,29 @@
 ## Quick setup
 
 ```JavaScript
-const WebIFC = require("web-ifc/web-ifc-api.js");
+const { readFile } = require("node:fs/promises");
+const { IfcAPI } = require("web-ifc");
 
-// initialize the API
-const ifcApi = new WebIFC.IfcAPI();
+async function main() {
+  const ifcApi = new IfcAPI();
+  await ifcApi.Init();
 
-// initialize the library
-await ifcApi.Init();
+  // readFile returns a Buffer, which is a Uint8Array.
+  const data = await readFile("model.ifc");
+  const modelID = ifcApi.OpenModel(data);
+  if (modelID === -1) throw new Error("Could not open model.ifc");
 
-// open a model from data
-let modelID = ifcApi.OpenModel(/* IFC data as a string or UInt8Array */, /* optional settings object */, );
+  try {
+    // Use modelID to read geometry or properties here.
+  } finally {
+    ifcApi.CloseModel(modelID);
+  }
+}
 
-// the model is now loaded! use modelID to fetch geometry or properties
-// checkout examples/usage for some details on how to read/write IFC
-
-// close the model, all memory is freed
-ifcApi.CloseModel(modelID);
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 
 ```
 

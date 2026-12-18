@@ -59,3 +59,16 @@ test("composite curve segment with IfcAxis2Placement3D", async () => {
 test("composite curve segments start at their Placement", async () => {
   assertBounds(await bounds("composite-line-arc.ifc"), { min: [0, -0.1, -0.1], max: [2.1, 1, 0.1] });
 });
+
+// Same line and arc joined by CONTINUOUS, closed off by a zero-length DISCONTINUOUS segment. The unit
+// IfcCircle starts along +Y, so connecting it to the line end without its Placement would turn the
+// arc back towards (0, 1).
+test("composite curve segment joined by CONTINUOUS follows its Placement", async () => {
+  assertBounds(await bounds("composite-continuous.ifc"), { min: [0, -0.1, -0.1], max: [2.1, 1, 0.1] });
+});
+
+// A vertical 1 m IfcLine followed by a unit IfcCircle joined by CONTSAMEGRADIENT. The arc's
+// IfcAxis2Placement3D starts it upwards at (0, 0, 1) and bends it towards -Y, ending at (0, -1, 2).
+test("composite curve segment joined by CONTSAMEGRADIENT keeps a vertical tangent", async () => {
+  assertBounds(await bounds("composite-vertical-tangent.ifc"), { min: [-0.1, -1, 0], max: [0.1, 0.1, 2.1] });
+});
