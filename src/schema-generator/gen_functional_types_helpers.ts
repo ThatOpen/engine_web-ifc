@@ -134,6 +134,11 @@ export function generateTapeAssignment(p: Prop, ifcDerivedProps: string[],types:
         response += `{type:3,value:i.${p.name}.value}`;
         return response;
     }
+    else if (p.primitive && p.type == "logical" && !p.set)
+    {
+        // '.U.' is read as undefined, and an undefined argument is written as '*'
+        return `i.${p.name} === undefined ? {type:3,value:undefined} : i.${p.name}`;
+    }
     return `i.${p.name}`;
 }
 
