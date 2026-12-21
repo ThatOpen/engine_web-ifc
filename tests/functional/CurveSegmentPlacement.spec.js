@@ -72,3 +72,13 @@ test("composite curve segment joined by CONTINUOUS follows its Placement", async
 test("composite curve segment joined by CONTSAMEGRADIENT keeps a vertical tangent", async () => {
   assertBounds(await bounds("composite-vertical-tangent.ifc"), { min: [-0.1, -1, 0], max: [0.1, 0.1, 2.1] });
 });
+
+// A 0.1 m swept disk along one IfcCurveSegment on an IfcLine whose IfcVector has magnitude 2 along +X.
+// A SegmentLength of IfcParameterValue(3) spans 3 * 2 = 6 m; IfcLengthMeasure(3) spans 3 m.
+test("composite curve segment on IfcLine scales IfcParameterValue by the IfcVector magnitude", async () => {
+  assertBounds(await bounds("composite-line-vector-parameter.ifc"), { min: [0, -0.1, -0.1], max: [6, 0.1, 0.1] });
+});
+
+test("composite curve segment on IfcLine keeps IfcLengthMeasure unscaled", async () => {
+  assertBounds(await bounds("composite-line-vector-length.ifc"), { min: [0, -0.1, -0.1], max: [3, 0.1, 0.1] });
+});

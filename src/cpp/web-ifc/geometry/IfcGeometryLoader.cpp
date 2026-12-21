@@ -2177,16 +2177,15 @@ namespace webifc::geometry
           glm::dvec3 vector;
           vector = GetVector(vectorID);
 
-          if (params.ignorePlacement)
-          {
-              vector = glm::dvec3(1, 0, 0);
-              placement = glm::dvec3(0, 0, 0);
-          }
-          else if (params.ignoreLineDirection)
+          if (params.ignorePlacement || params.ignoreLineDirection)
           {
               // Length trims are physical distances; parameter trims use the IfcVector scale.
               const double magnitude = params.trimStart.trimType == TRIM_BY_PARAMETER ? glm::length(vector) : 1.0;
               vector = glm::dvec3(magnitude, 0, 0);
+              if (params.ignorePlacement)
+              {
+                  placement = glm::dvec3(0, 0, 0);
+              }
           }
           else if (params.trimStart.trimType == TRIM_BY_LENGTH && glm::length(vector) > 1e-12)
           {
@@ -2214,8 +2213,10 @@ namespace webifc::geometry
                   curve.Add(p2);
               }
           }
-          curve.endTangent = glm::normalize(vector);
-          curve.segmentStartTangents.push_back( glm::normalize(vector) );
+          // The direction stays along +X even when the IfcVector magnitude is zero.
+          const glm::dvec3 tangent = params.ignorePlacement || params.ignoreLineDirection ? glm::dvec3(1, 0, 0) : glm::normalize(vector);
+          curve.endTangent = tangent;
+          curve.segmentStartTangents.push_back(tangent);
         }
         else
         {
