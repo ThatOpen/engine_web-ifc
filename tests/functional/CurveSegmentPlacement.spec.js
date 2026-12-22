@@ -82,3 +82,47 @@ test("composite curve segment on IfcLine scales IfcParameterValue by the IfcVect
 test("composite curve segment on IfcLine keeps IfcLengthMeasure unscaled", async () => {
   assertBounds(await bounds("composite-line-vector-length.ifc"), { min: [0, -0.1, -0.1], max: [3, 0.1, 0.1] });
 });
+
+// A 0.1 m swept disk along one IfcCurveSegment on the IfcPolynomialCurve y = 0.01 x^2, which runs from (0, 0)
+// to (50, 25) for x in [0, 50]. IfcParameterValue is the polynomial parameter, so a SegmentLength of
+// IfcParameterValue(50) ends at x = 50. IfcLengthMeasure is the arc length from the start,
+// (sqrt(2) + asinh(1)) / 0.04 = 57.3897 m, which ends at the same point. The disk at the end is
+// perpendicular to the tangent (1, 1) / sqrt(2).
+const polynomialBounds = { min: [0, -0.1, -0.1], max: [50 + 0.1 / Math.SQRT2, 25 + 0.1 / Math.SQRT2, 0.1] };
+
+test("composite curve segment on IfcPolynomialCurve takes IfcParameterValue as the polynomial parameter", async () => {
+  assertBounds(await bounds("composite-polynomial-parameter.ifc"), polynomialBounds);
+});
+
+test("composite curve segment on IfcPolynomialCurve takes IfcLengthMeasure as arc length", async () => {
+  assertBounds(await bounds("composite-polynomial-length.ifc"), polynomialBounds);
+});
+
+// The directrix of the same parabola, read back in order. IfcTrimmedCurve runs from Trim1 to Trim2, so
+// Trim1 = 50 and Trim2 = 0 with SenseAgreement .F. starts at (50, 25); IfcCompositeCurveSegment with
+// SameSense .F. reverses the segment.
+async function directrixEnds(file) {
+  const api = new IfcAPI();
+  await api.Init();
+  api.SetLogLevel(LogLevel.LOG_LEVEL_OFF);
+  const model = api.OpenModel(new Uint8Array(fs.readFileSync(path.join(fixtures, file))));
+  try {
+    const [axis] = api.GetSweptDiskAxes(model, api.GetLineIDsWithType(model, IFCBUILDINGELEMENTPROXY).get(0));
+    return [axis.points.slice(0, 3), axis.points.slice(-3)];
+  } finally {
+    api.CloseModel(model);
+  }
+}
+
+function assertEnds([first, last], expectedFirst, expectedLast) {
+  assert.ok(first.every((v, i) => Math.abs(v - expectedFirst[i]) < 1e-6), `first ${first}, expected ${expectedFirst}`);
+  assert.ok(last.every((v, i) => Math.abs(v - expectedLast[i]) < 1e-6), `last ${last}, expected ${expectedLast}`);
+}
+
+test("IfcTrimmedCurve on IfcPolynomialCurve with SenseAgreement .F. runs from Trim1 to Trim2", async () => {
+  assertEnds(await directrixEnds("composite-polynomial-trim-reversed.ifc"), [50, 25, 0], [0, 0, 0]);
+});
+
+test("IfcCompositeCurveSegment with SameSense .F. reverses an IfcPolynomialCurve", async () => {
+  assertEnds(await directrixEnds("composite-polynomial-segment-reversed.ifc"), [50, 25, 0], [0, 0, 0]);
+});
