@@ -69,7 +69,7 @@ FetchContent_Declare(stduuid GIT_REPOSITORY "https://github.com/mariusbancila/st
 FetchContent_MakeAvailable(stduuid)
 
 Message("Downloading unordered_dense")
-FetchContent_Declare(unordered_dense GIT_REPOSITORY "https://github.com/martinus/unordered_dense" GIT_TAG "6d8ee70d02c1aed774c0070129ced6e71dfaccbd" SOURCE_SUBDIR "../")
+FetchContent_Declare(unordered_dense GIT_REPOSITORY "https://github.com/martinus/unordered_dense" GIT_TAG "c7c88e03668c376117887863051a49937fac1c74" SOURCE_SUBDIR "../")
 FetchContent_MakeAvailable(unordered_dense)
 
 set(MANIFOLD_CROSS_SECTION OFF CACHE BOOL "" FORCE)
