@@ -1372,10 +1372,10 @@ balanced-match@^4.0.2:
   resolved "https://registry.npmjs.org/balanced-match/-/balanced-match-4.0.4.tgz"
   integrity sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==
 
-baseline-browser-mapping@^2.11.37:
-  version "2.11.45"
-  resolved "https://registry.npmjs.org/baseline-browser-mapping/-/baseline-browser-mapping-2.11.45.tgz"
-  integrity sha512-jGxu1T0sEMbUclTZUWjvzFS07g157xXDJsNtift5Tj/j1anqGYRDV9YriaNBWImKyzOMvKS4VLP7azfl4D4gWQ==
+baseline-browser-mapping@^2.11.45:
+  version "2.11.46"
+  resolved "https://registry.yarnpkg.com/baseline-browser-mapping/-/baseline-browser-mapping-2.11.46.tgz#71f6ce7c9f367ce5c729c4eac29ed6291593a61f"
+  integrity sha512-Jk24mGVzPSBapc3c6BQYCfVl0utM/TSF2m45rv7N751py9N6Xyfu+gDyAXEUxxREstjLmpCgHq4ucYuQaP9BQQ==
 
 basic-auth@^2.0.1, basic-auth@~2.0.1:
   version "2.0.1"
@@ -1411,14 +1411,14 @@ braces@^3.0.3:
     fill-range "^7.1.1"
 
 browserslist@^4.24.0:
-  version "4.29.6"
-  resolved "https://registry.npmjs.org/browserslist/-/browserslist-4.29.6.tgz"
-  integrity sha512-CmVVIQ3RVc5HxYEc9X84GvxK/C8C1wH8TlKAiO7uTxF8PDwt7r8t9Qk3J9NkMOVzX5O/HbLv3yzxZg9HPrnI9w==
+  version "4.30.0"
+  resolved "https://registry.yarnpkg.com/browserslist/-/browserslist-4.30.0.tgz#4af79140dc2d9771b4adbb4ffb87f65b71dab84d"
+  integrity sha512-t4ozzUM4hG9tl8A7aKwCVFmXBSbKDkYeduivsnuYQ50ZremInN4uYkxAq4AnwqLxOp03cC4cMf3Dl2VkCxOUEQ==
   dependencies:
-    baseline-browser-mapping "^2.11.37"
-    caniuse-lite "^1.0.30001826"
-    electron-to-chromium "^1.5.486"
-    node-releases "^2.0.64"
+    baseline-browser-mapping "^2.11.45"
+    caniuse-lite "^1.0.30001835"
+    electron-to-chromium "^1.5.513"
+    node-releases "^2.0.70"
     update-browserslist-db "^1.4.0"
 
 bs-logger@^0.2.6:
@@ -1489,9 +1489,9 @@ camelcase@^6.3.0:
   resolved "https://registry.npmjs.org/camelcase/-/camelcase-6.3.0.tgz"
   integrity sha512-Gmy6FhYlCY7uOElZUSbxo2UCDH8owEk996gkbrpsgGtrJLM3J7jGxl9Ic7Qwwj4ivOE5AWZWRMecDdF7hqGjFA==
 
-caniuse-lite@^1.0.30001826:
+caniuse-lite@^1.0.30001835:
   version "1.0.30001835"
-  resolved "https://registry.npmjs.org/caniuse-lite/-/caniuse-lite-1.0.30001835.tgz"
+  resolved "https://registry.yarnpkg.com/caniuse-lite/-/caniuse-lite-1.0.30001835.tgz#531bb9317d0e57b67c7eb6c8a2b433a63f8f1801"
   integrity sha512-IG9v1v4TDMba/t3JZ1D1z1N+t2WIkFg3OnHbYwKR0tgbFbDK86BjYKUF1tPV4AzSESzvrSEDCPHvNs6oL5oyww==
 
 chalk-template@^0.4.0:
@@ -1786,10 +1786,10 @@ ee-first@1.1.1:
   resolved "https://registry.npmjs.org/ee-first/-/ee-first-1.1.1.tgz"
   integrity sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==
 
-electron-to-chromium@^1.5.486:
-  version "1.5.513"
-  resolved "https://registry.npmjs.org/electron-to-chromium/-/electron-to-chromium-1.5.513.tgz"
-  integrity sha512-JVZ/CPo464h3W7kSoNzxEa4ddkBcHN+7g7Fb0TggXL/pWBDrAVqs01AH3eYrvUIsRxARl05Y2C42QYVVqFgYvA==
+electron-to-chromium@^1.5.513:
+  version "1.5.514"
+  resolved "https://registry.yarnpkg.com/electron-to-chromium/-/electron-to-chromium-1.5.514.tgz#78cbd76cbd3086115a15d9f0ead9e6ba5397b648"
+  integrity sha512-RXFaN3odEsS5dAlmZ2k3HJ506RnVpTNBDobgViNgEQ5oz2OFAgOvB1DNgbdz/uff65MD5ngGKF8s3m3anj9uSw==
 
 emittery@^0.13.1:
   version "0.13.1"
@@ -3349,9 +3349,9 @@ node-int64@^0.4.0:
   resolved "https://registry.npmjs.org/node-int64/-/node-int64-0.4.0.tgz"
   integrity sha512-O5lz91xSOeoXP6DulyHfllpq+Eg00MWitZIbtPfoSEvqIHdl5gfcY6hYzDWnj0qD5tz52PI08u9qUvSVeUBeHw==
 
-node-releases@^2.0.64:
+node-releases@^2.0.70:
   version "2.0.70"
-  resolved "https://registry.npmjs.org/node-releases/-/node-releases-2.0.70.tgz"
+  resolved "https://registry.yarnpkg.com/node-releases/-/node-releases-2.0.70.tgz#d892183cbd118108b63c1abf2e7f285dedade473"
   integrity sha512-y/7KPRPlbPTIQqq+nXYiP3FPcnKP/9jGrMDENgjy72T2S6XhtnSjry0wbQhi7h/CR5BuR5Q4gN7zURnq9BEWIA==
 
 normalize-path@^3.0.0:
