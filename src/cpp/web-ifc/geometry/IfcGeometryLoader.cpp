@@ -1117,7 +1117,10 @@ namespace webifc::geometry
     case schema::IFCMATERIALLAYER:
     {
       _loader.MoveToArgumentOffset(expressID, 0);
-      uint32_t matRepID = _loader.GetRefArgument();
+      // Material is optional, for example for an air gap
+      uint32_t matRepID = _loader.GetOptionalRefArgument();
+      if (matRepID == 0)
+        return {};
       return GetColor(matRepID);
     }
     case schema::IFCMATERIAL:
@@ -1210,8 +1213,11 @@ namespace webifc::geometry
     case schema::IFCMATERIALPROFILE:
     {
       _loader.MoveToArgumentOffset(expressID, 2);
-      auto profileSet = _loader.GetRefArgument();
-      auto foundColor = GetColor(profileSet);
+      // Material is optional
+      uint32_t materialID = _loader.GetOptionalRefArgument();
+      if (materialID == 0)
+        return {};
+      auto foundColor = GetColor(materialID);
       if (foundColor)
         return foundColor;
       return {};
