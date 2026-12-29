@@ -44,6 +44,8 @@ import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
 import { LineIndex } from "./helpers/line-index";
 export { LineIndex };
+import { type LineReference, LineResolver, toLineObject } from "./helpers/line-resolver";
+export { LineResolver, type LineReference };
 import type { LineSource } from "./helpers/line-reader";
 export type { LineRange, LineSource } from "./helpers/line-reader";
 
@@ -733,6 +735,25 @@ export class IfcAPI {
   }
 
   /**
+   * Reads lines as GetLine does, but from an index instead of a model: each line is read from the
+   * source and parsed when asked for.
+   * @param index index of the lines in the file, from CreateLineIndex
+   * @param settings only ALLOW_INCOMPATIBLE_SCHEMA_ALIASES is used
+   * @throws if the file has no FILE_SCHEMA header or its schema is not supported
+   */
+  CreateLineResolver(index: LineIndex, settings?: LoaderSettings): LineResolver {
+    const header = this.wasmModule.ParseHeaderLine(index.header, FILE_SCHEMA);
+    const schemaName = header?.arguments?.[0]?.[0]?.value;
+    if (typeof schemaName !== "string") throw new Error("Missing or invalid FILE_SCHEMA header");
+    const schema = this.LookupSchemaId(
+      schemaName,
+      this.CreateSettings(settings).ALLOW_INCOMPATIBLE_SCHEMA_ALIASES
+    );
+    if (schema == -1) throw new Error("Unsupported Schema:" + schemaName);
+    return new LineResolver(index, schemaName, schema, this.wasmModule);
+  }
+
+  /**
    * Fetches the ifc schema version of a given model
    * @param modelID Model ID
    * @returns IFC Schema version
@@ -964,10 +985,7 @@ export class IfcAPI {
     for (const rawLineData of rawLineDatas) {
       let lineData;
       try {
-        lineData = FromRawLineData[this.modelSchemaList[modelID]][
-          rawLineData.type
-        ](rawLineData.arguments);
-        lineData.expressID = rawLineData.ID;
+        lineData = toLineObject(this.modelSchemaList[modelID], rawLineData);
       } catch (e) {
         Log.error("Invalid IFC Line:" + expressIDs[i]);
         // throw an error when the line is defined

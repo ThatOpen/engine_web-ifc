@@ -1,0 +1,228 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+import { FromRawLineData, InheritanceDef, InversePropertyDef } from "../ifc-schema";
+import type { RawLineData } from "../web-ifc-api";
+import type { LineIndex } from "./line-index";
+
+const REF = 5;
+/** Number of lines that are read together to find what they refer to */
+const BATCH_SIZE = 10000;
+
+/** @ignore */
+export function toLineObject(schema: number, raw: RawLineData): any {
+  const line = FromRawLineData[schema][raw.type](raw.arguments);
+  line.expressID = raw.ID;
+  return line;
+}
+
+/** Express ID of a line, or a `Handle` to it */
+export type LineReference = number | { value: number };
+
+/** The part of the wasm module that parses lines without a model */
+interface LineParser {
+  ParseLines(text: Uint8Array, expressIDs: number[]): RawLineData[] | undefined;
+  ParseHeaderLine(text: Uint8Array, headerType: number): any;
+  /** Pairs of the express ID of a line and one that its argument at `position` refers to */
+  ParseReferences(text: Uint8Array, expressIDs: number[], position: number): Uint32Array | undefined;
+}
+
+/**
+ * Reads lines from a `LineIndex`, parsing only those asked for. The lines are the same as those of
+ * `IfcAPI.GetLine`, without the need to open a model. Each call reads from the source, so it is much
+ * faster to get many lines together than one at a time. Created by `IfcAPI.CreateLineResolver`.
+ */
+export class LineResolver {
+  readonly index: LineIndex;
+  /** Name of the schema of the file, as in its header */
+  readonly schemaName: string;
+  private readonly schema: number;
+  private readonly parser: LineParser;
+  private readonly referrers = new Map<string, Promise<Referrers>>();
+
+  /** @ignore */
+  constructor(index: LineIndex, schemaName: string, schema: number, parser: LineParser) {
+    this.index = index;
+    this.schemaName = schemaName;
+    this.schema = schema;
+    this.parser = parser;
+  }
+
+  /**
+   * Gets the raw data of lines
+   * @returns one element per express ID, undefined where the file has no such line
+   * @throws if the source no longer has the lines that were indexed
+   */
+  async getRawLinesData(expressIDs: number[]): Promise<(RawLineData | undefined)[]> {
+    const found = expressIDs.filter((id) => this.index.getLineType(id) !== 0);
+    if (found.length === 0) return expressIDs.map(() => undefined);
+
+    const lines = this.parser.ParseLines(await this.index.readLines(found), found);
+    let next = 0;
+    return expressIDs.map((id) => {
+      if (id !== found[next]) return undefined;
+      const line = lines?.[next++];
+      if (line?.ID !== id) throw new Error(`Line #${id} is not where it was indexed`);
+      return line;
+    });
+  }
+
+  /**
+   * Gets lines, as `IfcAPI.GetLine` does. They are not kept: to go through many lines, get some of them at a time.
+   * @param references express IDs, or references found in lines, such as `wall.ObjectPlacement`
+   * @param flatten replace the references in the lines by the lines they refer to, and so on in those. A line that
+   * is referred to more than once is the same object each time, so that lines that refer to each other can be flattened.
+   * All these lines are in memory together, which can be a large part of the file for a relation.
+   * @param inverse add the inverse properties of the lines, such as `IsDecomposedBy`. The first use of a property
+   * reads all the lines of the types it comes from, to find what they refer to. This is kept for the next use.
+   * @param inversePropKey only add this inverse property
+   * @returns one element per reference, undefined where the file has no such line
+   * @throws if the type of a line is not in the schema of the file
+   */
+  async getLines(
+    references: LineReference[],
+    flatten = false,
+    inverse = false,
+    inversePropKey: string | null = null
+  ): Promise<any[]> {
+    const raw = await this.getRawLinesData(references.map((ref) => (typeof ref === "number" ? ref : ref.value)));
+    const lines = raw.map((line) => line && toLineObject(this.schema, line));
+    if (flatten) await this.flatten(lines);
+    if (inverse) for (const line of lines) if (line) await this.addInverse(line, flatten, inversePropKey);
+    return lines;
+  }
+
+  /**
+   * Gets a line, as `IfcAPI.GetLine` does, or undefined if the file has no such line
+   * @param reference see `getLines`
+   * @param flatten see `getLines`
+   * @param inverse see `getLines`
+   * @param inversePropKey see `getLines`
+   * @throws if the type of the line is not in the schema of the file
+   */
+  async getLine(
+    reference: LineReference,
+    flatten = false,
+    inverse = false,
+    inversePropKey: string | null = null
+  ): Promise<any> {
+    return (await this.getLines([reference], flatten, inverse, inversePropKey))[0];
+  }
+
+  /**
+   * Gets a header line, as `IfcAPI.GetHeaderLine` does, or undefined if there is none
+   * @param headerType FILE_NAME, FILE_DESCRIPTION or FILE_SCHEMA
+   */
+  getHeaderLine(headerType: number): any {
+    return this.parser.ParseHeaderLine(this.index.header, headerType);
+  }
+
+  /** Lets go of what was read to find inverse properties */
+  clear() {
+    this.referrers.clear();
+  }
+
+  private async addInverse(line: any, flatten: boolean, inversePropKey: string | null) {
+    for (const [name, type, position, isSet] of InversePropertyDef[this.schema][line.type] ?? []) {
+      if (inversePropKey && name !== inversePropKey) continue;
+      const types: number[] = [type, ...(InheritanceDef[this.schema][type] ?? [])];
+      const referrers = await Promise.all(types.map((t) => this.getReferrers(t, position)));
+      let expressIDs = referrers.flatMap((r) => r.get(line.expressID));
+      if (!isSet) expressIDs = expressIDs.slice(0, 1);
+      const values = flatten
+        ? await this.getLines(expressIDs)
+        : expressIDs.map((value) => ({ type: REF, value }));
+      line[name] = isSet ? values : values[0] ?? null;
+    }
+  }
+
+  private getReferrers(type: number, position: number): Promise<Referrers> {
+    const key = `${type}:${position}`;
+    let referrers = this.referrers.get(key);
+    if (!referrers) {
+      referrers = this.findReferrers(type, position);
+      this.referrers.set(key, referrers);
+      // a read that failed can be tried again
+      referrers.catch(() => this.referrers.delete(key));
+    }
+    return referrers;
+  }
+
+  private async findReferrers(type: number, position: number): Promise<Referrers> {
+    const expressIDs = this.index.getLineIDsInFileOrder(type);
+    const pairs: Uint32Array[] = [];
+    for (let i = 0; i < expressIDs.length; i += BATCH_SIZE) {
+      const batch = expressIDs.slice(i, i + BATCH_SIZE);
+      const found = this.parser.ParseReferences(await this.index.readLines(batch), batch, position);
+      if (!found) throw new Error("Lines are not where they were indexed");
+      pairs.push(found);
+    }
+    return new Referrers(pairs);
+  }
+
+  private async flatten(lines: any[]) {
+    const flattened = new Map<number, any>();
+    // all the lines that are referred to at a level are read together
+    for (let level = lines; level.length > 0; ) {
+      const references: [holder: any, key: string | number, expressID: number][] = [];
+      for (const line of level) forEachReference(line, (...reference) => references.push(reference));
+      const expressIDs = new Set(references.map(([, , expressID]) => expressID).filter((id) => !flattened.has(id)));
+      const next = await this.getLines([...expressIDs]);
+      let i = 0;
+      for (const expressID of expressIDs) flattened.set(expressID, next[i++]);
+      for (const [holder, key, expressID] of references) holder[key] = flattened.get(expressID);
+      level = next;
+    }
+  }
+}
+
+/** Which lines refer to a line, for one argument of the lines of one type. Takes 8 bytes per reference. */
+class Referrers {
+  /** express IDs of the lines that are referred to, ascending */
+  private readonly targets: Uint32Array;
+  /** express IDs of the lines that refer to them */
+  private readonly sources: Uint32Array;
+
+  /** @param pairs express IDs of a line and one it refers to, in the order in which `get` returns them */
+  constructor(pairs: Uint32Array[]) {
+    const all = new Uint32Array(pairs.reduce((size, part) => size + part.length, 0));
+    let size = 0;
+    for (const part of pairs) {
+      all.set(part, size);
+      size += part.length;
+    }
+    const order = new Uint32Array(size / 2).map((_, i) => i);
+    order.sort((a, b) => all[2 * a + 1] - all[2 * b + 1] || a - b);
+    this.sources = order.map((i) => all[2 * i]);
+    this.targets = order.map((i) => all[2 * i + 1]);
+  }
+
+  get(expressID: number): number[] {
+    let low = 0;
+    let high = this.targets.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (this.targets[middle] < expressID) low = middle + 1;
+      else high = middle;
+    }
+    const found: number[] = [];
+    for (let i = low; this.targets[i] === expressID; i++) found.push(this.sources[i]);
+    return found;
+  }
+}
+
+/**
+ * Calls `visit` for each reference in the properties of a line, with the object or array that holds it.
+ * A list can also have values, as in `(#1,IFCPARAMETERVALUE(0.5))`.
+ */
+function forEachReference(line: any, visit: (holder: any, key: string | number, expressID: number) => void) {
+  for (const name in line) {
+    const property = line[name];
+    if (property?.type === REF) {
+      if (property.value) visit(line, name, property.value);
+    } else if (Array.isArray(property)) {
+      property.forEach((item, i) => item?.type === REF && item.value && visit(property, i, item.value));
+    }
+  }
+}
