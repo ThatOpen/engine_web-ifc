@@ -263,7 +263,8 @@ describe('save and load', () => {
 			const index = await LineIndex.load(callback(bytes, 5), shifted.subarray(shift));
 			shifted.fill(0);
 			expect(text(await index.readLines([9, 1, 5]))).toBe(lines.join(""));
-			expect(index.getLineIDsInFileOrder(IFCWALL)).toEqual([9, 5]);
+			expect(Array.from(index.getLineIDsInFileOrder(IFCWALL))).toEqual([9, 5]);
+			expect(Array.from(index.getLineIDsInFileOrder())).toEqual([9, 1, 5]);
 		}
 	});
 

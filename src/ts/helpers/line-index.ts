@@ -415,12 +415,23 @@ export class LineIndex {
     return result;
   }
 
-  /** Express IDs of the lines of a type, in the order they have in the file */
-  getLineIDsInFileOrder(type: number): number[] {
+  /**
+   * Express IDs of lines, in the order they have in the file
+   * @param type only the lines of this type, not including subtypes
+   */
+  getLineIDsInFileOrder(type?: number): Uint32Array {
     const { expressIDs, types, offsets } = this.lines;
-    const found: number[] = [];
-    for (let i = 0; i < this.size; i++) if (types[i] === type) found.push(i);
-    return found.sort((a, b) => offsets[a] - offsets[b]).map((i) => expressIDs[i]);
+    const found = new Uint32Array(this.size);
+    let count = 0;
+    let sorted = true;
+    for (let i = 0; i < this.size; i++) {
+      if (type !== undefined && types[i] !== type) continue;
+      if (count > 0 && offsets[found[count - 1]] > offsets[i]) sorted = false;
+      found[count++] = i;
+    }
+    const result = found.slice(0, count);
+    if (!sorted) result.sort((a, b) => offsets[a] - offsets[b]);
+    return result.map((i) => expressIDs[i]);
   }
 
   /** Byte range of a line in the source, or undefined if the file has no such line */
@@ -436,8 +447,8 @@ export class LineIndex {
   }
 
   /** Reads the bytes of lines from the source, one after the other. Leaves out lines the file does not have. */
-  readLines(expressIDs: number[]): Promise<Uint8Array> {
-    const ranges = expressIDs.map((id) => this.getLineRange(id));
+  readLines(expressIDs: ArrayLike<number>): Promise<Uint8Array> {
+    const ranges = Array.from(expressIDs, (id) => this.getLineRange(id));
     return this.reader.read(ranges.filter((range): range is LineRange => range !== undefined));
   }
 

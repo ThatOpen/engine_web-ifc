@@ -44,8 +44,8 @@ import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
 import { LineIndex, type LineIndexOptions, LineSet } from "./helpers/line-index";
 export { LineIndex, type LineIndexOptions, LineSet };
-import { type LineReference, LineResolver, toLineObject } from "./helpers/line-resolver";
-export { LineResolver, type LineReference };
+import { type LineReference, LineResolver, type ReadAllOptions, toLineObject } from "./helpers/line-resolver";
+export { LineResolver, type LineReference, type ReadAllOptions };
 import type { LineSource } from "./helpers/line-reader";
 export type { LineRange, LineSource } from "./helpers/line-reader";
 

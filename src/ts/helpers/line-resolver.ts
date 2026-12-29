@@ -20,12 +20,22 @@ export function toLineObject(schema: number, raw: RawLineData): any {
 /** Express ID of a line, or a `Handle` to it */
 export type LineReference = number | { value: number };
 
+/** Options for `LineResolver.readAll` */
+export interface ReadAllOptions {
+  /** Only lines of this type, not including subtypes */
+  type?: number;
+  /** Give `RawLineData`, which also works for types that are not in the schema of the file */
+  raw?: boolean;
+  /** Number of lines that are read, and in memory, together. 1000 if left out. */
+  batchSize?: number;
+}
+
 /** The part of the wasm module that parses lines without a model */
 interface LineParser {
   ParseLines(text: Uint8Array, expressIDs: number[]): RawLineData[] | undefined;
   ParseHeaderLine(text: Uint8Array, headerType: number): any;
   /** Pairs of the express ID of a line and one that its argument at `position` refers to */
-  ParseReferences(text: Uint8Array, expressIDs: number[], position: number): Uint32Array | undefined;
+  ParseReferences(text: Uint8Array, expressIDs: ArrayLike<number>, position: number): Uint32Array | undefined;
 }
 
 /**
@@ -108,6 +118,29 @@ export class LineResolver {
     inversePropKey: string | null = null
   ): Promise<any> {
     return (await this.getLines([reference], flatten, inverse, inversePropKey))[0];
+  }
+
+  /**
+   * Goes through the lines of the file, in the order they have there. Reads some lines at a time, and only when they
+   * are asked for. Header lines are left out.
+   * @returns the lines, as those of `getLine` or, with the `raw` option, of `getRawLinesData`
+   * @throws when it gets to a line whose type is not in the schema of the file, without the `raw` option
+   * @example
+   * for await (const line of lines.readAll({ type: IFCWALL })) {
+   *   // Only the lines of one batch are in memory, and they can be freed when the next batch is read.
+   *   // Besides them there are the index, a list of the express IDs (4 bytes per line), and up to 32 MB of the file.
+   *   // Keeping the lines, for example in an array, would bring all of them into memory.
+   *   console.log(line.Name?.value);
+   * }
+   */
+  async *readAll({ type, raw = false, batchSize = 1000 }: ReadAllOptions = {}): AsyncIterableIterator<any> {
+    if (!(batchSize >= 1)) throw new Error("batchSize has to be at least 1");
+    const size = Math.floor(batchSize);
+    const expressIDs = this.index.getLineIDsInFileOrder(type);
+    for (let i = 0; i < expressIDs.length; i += size) {
+      const batch = await this.getRawLinesData(Array.from(expressIDs.subarray(i, i + size)));
+      for (const line of batch) yield raw ? line : toLineObject(this.schema, line!);
+    }
   }
 
   /**

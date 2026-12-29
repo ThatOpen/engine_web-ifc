@@ -122,6 +122,46 @@ describe('LineResolver', () => {
 		expect(await count()).toBe(2);
 	});
 
+	describe('readAll', () => {
+		const content = ["#3=IFCWALL('c',$,$,$,$,#1,$,$,$);", "#1=IFCLOCALPLACEMENT($,$);", "#7=IFCNOTATYPE($);", "#2=IFCWALL('b',$,$,$,$,#1,$,$,$);", "#9=IFCSLAB('d',$,$,$,$,#1,$,$,$);"];
+		const read = async (lines: AsyncIterable<any>) => {
+			const result: any[] = [];
+			for await (const line of lines) result.push(line);
+			return result;
+		};
+
+		test('gives all lines in the order of the file, whatever the size of a batch', async () => {
+			const lines = await resolver(file(content.filter((line) => !line.includes("NOTATYPE"))));
+			const expected = await lines.getLines([3, 1, 2, 9]);
+			for (const batchSize of [undefined, 1, 2.5, 4, 100, Infinity]) expect(await read(lines.readAll({ batchSize }))).toEqual(expected);
+			expect(await read((await resolver(file([]))).readAll())).toEqual([]);
+			for (const batchSize of [0, -1, NaN]) await expect(read(lines.readAll({ batchSize }))).rejects.toThrow("batchSize");
+		});
+
+		test('gives the lines of a type, and raw data', async () => {
+			const lines = await resolver(file(content));
+			const [wall] = await lines.getLines([3]);
+			expect(await read(lines.readAll({ type: wall.type }))).toEqual(await lines.getLines([3, 2]));
+			expect(await read(lines.readAll({ raw: true }))).toEqual(await lines.getRawLinesData([3, 1, 7, 2, 9]));
+		});
+
+		test('gives the lines before one that is not in the schema', async () => {
+			const lines = await resolver(file(content));
+			const found: number[] = [];
+			await expect((async () => { for await (const line of lines.readAll()) found.push(line.expressID); })()).rejects.toThrow();
+			expect(found).toEqual([3, 1]);
+		});
+
+		test('only reads the lines that are asked for', async () => {
+			const lines = await resolver(file(content));
+			const readLines = jest.spyOn(lines.index, "readLines");
+			const all = lines.readAll({ batchSize: 2 });
+			expect(readLines).not.toHaveBeenCalled();
+			for await (const line of all) if (line.expressID === 1) break;
+			expect(readLines).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	test('flattens lines as GetLine does', async () => {
 		const bytes = file([
 			"#1=IFCAXIS2PLACEMENT3D(#2,#3,#99);",
