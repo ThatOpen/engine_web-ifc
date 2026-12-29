@@ -71,6 +71,44 @@ int OpenModel(webifc::manager::LoaderSettings settings, emscripten::val callback
     return modelID;
 }
 
+// Finds the lines in a part of a file, without a model. They are handed over in batches, as columns: express IDs, type
+// codes, offsets in the part and lengths. The arrays are views into wasm memory, valid until onLines returns.
+// Returns how much of the part was used: the next part has to start there. Returns -1 if the file is malformed.
+int ScanLines(std::string part, bool isLast, emscripten::val onLines)
+{
+    constexpr size_t CHUNK_SIZE = 1 << 20;
+    constexpr size_t BATCH_SIZE = 1 << 14;
+    std::vector<uint32_t> expressIDs, types, offsets, lengths;
+    expressIDs.reserve(BATCH_SIZE);
+    types.reserve(BATCH_SIZE);
+    lengths.reserve(BATCH_SIZE);
+    offsets.reserve(BATCH_SIZE);
+    const auto flush = [&]()
+    {
+        onLines(emscripten::val(emscripten::typed_memory_view(expressIDs.size(), expressIDs.data())),
+                emscripten::val(emscripten::typed_memory_view(types.size(), types.data())),
+                emscripten::val(emscripten::typed_memory_view(offsets.size(), offsets.data())),
+                emscripten::val(emscripten::typed_memory_view(lengths.size(), lengths.data())));
+        expressIDs.clear();
+        types.clear();
+        offsets.clear();
+        lengths.clear();
+    };
+    const auto &schemaManager = manager.GetSchemaManager();
+    const auto scan = webifc::parsing::IfcTokenStream::ScanLines(part, CHUNK_SIZE,
+        [&](uint32_t expressID, std::string_view label, size_t offset, size_t length)
+        {
+            expressIDs.push_back(expressID);
+            types.push_back(schemaManager.IfcTypeToTypeCode(label));
+            offsets.push_back(offset);
+            lengths.push_back(length);
+            if (expressIDs.size() == BATCH_SIZE) flush();
+        });
+    if (scan.malformed || (isLast && scan.unterminated)) return -1;
+    flush();
+    return static_cast<int>(scan.consumed);
+}
+
 void SaveModel(uint32_t modelID, emscripten::val callback)
 {
     if (!manager.IsModelOpen(modelID))
@@ -1525,6 +1563,7 @@ EMSCRIPTEN_BINDINGS(my_module)
     emscripten::function("GetAllCrossSections", &GetAllCrossSections);
     emscripten::function("GetAllAlignments", &GetAllAlignments);
     emscripten::function("OpenModel", &OpenModel);
+    emscripten::function("ScanLines", &ScanLines);
     emscripten::function("CreateModel", &CreateModel);
     emscripten::function("GetMaxExpressID", &GetMaxExpressID);
     emscripten::function("CloseModel", &CloseModel);

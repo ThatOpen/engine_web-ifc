@@ -10,7 +10,7 @@
 namespace webifc::parsing
 {
   
-  IfcTokenStream::IfcTokenChunk::IfcTokenChunk(const size_t chunkSize, const size_t startRef, const size_t fileStartRef, IfcFileStream *fileStream) :  _startRef(startRef), _fileStartRef(fileStartRef), _chunkSize(chunkSize), _fileStream(fileStream)
+  IfcTokenStream::IfcTokenChunk::IfcTokenChunk(const size_t chunkSize, const size_t startRef, const size_t fileStartRef, IfcFileStream *fileStream, LineTracker *lineTracker) :  _startRef(startRef), _fileStartRef(fileStartRef), _chunkSize(chunkSize), _fileStream(fileStream), _lineTracker(lineTracker)
   {
     _chunkData = nullptr;
     _loaded=true;
@@ -37,6 +37,13 @@ namespace webifc::parsing
       return std::string_view((char*)_chunkData+ptr,size);
   }
     
+  void IfcTokenStream::IfcTokenChunk::Fail(const char *message)
+  {
+      _parseFailed = true;
+      // a part of a source may well end inside a string: ScanLines reports what is wrong with it
+      if (_lineTracker == nullptr) spdlog::error(message);
+  }
+
   void IfcTokenStream::IfcTokenChunk::Load()
   {
       _chunkData = new uint8_t[_chunkSize];
@@ -65,7 +72,7 @@ namespace webifc::parsing
           // turns out this is just part of ISO 10303-21, thanks ottosson!
           while (true)
           {
-            if (_fileStream->IsAtEnd()) { _parseFailed = true; spdlog::error("Unterminated STEP string"); return; }
+            if (_fileStream->IsAtEnd()) { Fail("Unterminated STEP string"); return; }
   
             temp.push_back(_fileStream->Get());
             // if its a quote, maybe its the end of the string
@@ -111,8 +118,7 @@ namespace webifc::parsing
             const char digit = _fileStream->Get();
             if (BinaryHexDigit(digit) < 0 || temp.size() == MAX_BINARY_LENGTH)
             {
-              spdlog::error("Invalid STEP binary digit or value is too long");
-              _parseFailed = true;
+              Fail("Invalid STEP binary digit or value is too long");
               return;
             }
             temp.push_back(CanonicalBinaryDigit(digit));
@@ -120,8 +126,7 @@ namespace webifc::parsing
           }
           if (_fileStream->IsAtEnd() || !IsValidStepBinary(std::string_view(temp.data(), temp.size())))
           {
-            spdlog::error("Invalid or unterminated STEP binary value");
-            _parseFailed = true;
+            Fail("Invalid or unterminated STEP binary value");
             return;
           }
           Push<uint8_t>(IfcTokenType::BINARY);
@@ -130,6 +135,7 @@ namespace webifc::parsing
         }
         else if (c == '#')
         {
+          const size_t offset = _fileStream->GetRef();
           _fileStream->Forward();
           uint32_t num = 0;
           char c = _fileStream->Get();
@@ -141,6 +147,7 @@ namespace webifc::parsing
           }
           Push<uint8_t>(IfcTokenType::REF);
           Push<uint32_t>(num);
+          if (_lineTracker != nullptr) _lineTracker->Ref(num, offset);
           // skip next advance
           continue;
         }
@@ -153,7 +160,7 @@ namespace webifc::parsing
 
             // comment
             while (!_fileStream->IsAtEnd() && !(_fileStream->Prev() == '*' && _fileStream->Get() == '/')) _fileStream->Forward();
-            if (_fileStream->IsAtEnd()) { _parseFailed = true; spdlog::error("Unterminated STEP comment"); return; }
+            if (_fileStream->IsAtEnd()) { Fail("Unterminated STEP comment"); return; }
   
           }
           else Push<uint8_t>(IfcTokenType::UNKNOWN);
@@ -187,7 +194,7 @@ namespace webifc::parsing
           char c = _fileStream->Get();
           while ( c != '.')
           {
-            if (_fileStream->IsAtEnd()) { _parseFailed = true; spdlog::error("Unterminated STEP enumeration"); return; }
+            if (_fileStream->IsAtEnd()) { Fail("Unterminated STEP enumeration"); return; }
             temp.push_back(c);
             _fileStream->Forward();
             c = _fileStream->Get();
@@ -199,6 +206,7 @@ namespace webifc::parsing
         }
         else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
         {
+          const size_t offset = _fileStream->GetRef();
           temp.clear();
           char c = _fileStream->Get();
           while ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')
@@ -211,12 +219,17 @@ namespace webifc::parsing
           Push<uint8_t>(IfcTokenType::LABEL);
           Push<uint16_t>(temp.size());
           Push(temp.data(), temp.size ());
+          if (_lineTracker != nullptr) _lineTracker->Label(std::string_view(temp.data(), temp.size()), offset);
 
           // skip next advance
           continue;
         }
         else if (c == ')') Push<uint8_t>(IfcTokenType::SET_END);
-        else if (c == ';') Push<uint8_t>(IfcTokenType::LINE_END);
+        else if (c == ';')
+        {
+          Push<uint8_t>(IfcTokenType::LINE_END);
+          if (_lineTracker != nullptr) _lineTracker->End(_fileStream->GetRef() + 1);
+        }
         _fileStream->Forward();  
       }
     }
