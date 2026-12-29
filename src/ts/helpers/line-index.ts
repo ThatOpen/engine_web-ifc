@@ -143,6 +143,64 @@ function sortLines(
   return { lines: result, references: sortedReferences };
 }
 
+/** Position of an express ID in ascending ones, or -1 */
+function findExpressID(ids: Uint32Array, expressID: number): number {
+  let low = 0;
+  let high = ids.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >>> 1;
+    if (ids[middle] === expressID) return middle;
+    if (ids[middle] < expressID) low = middle + 1;
+    else high = middle - 1;
+  }
+  return -1;
+}
+
+/**
+ * Some of the lines of an index. Takes one bit for each line of the index, where a `Set` takes about 20 bytes for each
+ * line that it has, and cannot have more than 16.7 million.
+ */
+export class LineSet implements Iterable<number> {
+  private readonly expressIDs: Uint32Array;
+  private readonly bits: Uint32Array;
+  private count = 0;
+
+  /** @ignore */
+  constructor(index: LineIndex) {
+    this.expressIDs = index.getAllLines();
+    this.bits = new Uint32Array(Math.ceil(this.expressIDs.length / 32));
+  }
+
+  /** Number of lines in the set */
+  get size(): number {
+    return this.count;
+  }
+
+  has(expressID: number): boolean {
+    const i = findExpressID(this.expressIDs, expressID);
+    return i !== -1 && (this.bits[i >>> 5] & (1 << (i & 31))) !== 0;
+  }
+
+  /** Adds a line. Returns false if the set has it already, or if the file has no such line. */
+  add(expressID: number): boolean {
+    const i = findExpressID(this.expressIDs, expressID);
+    if (i === -1 || this.bits[i >>> 5] & (1 << (i & 31))) return false;
+    this.bits[i >>> 5] |= 1 << (i & 31);
+    this.count++;
+    return true;
+  }
+
+  /** Express IDs, ascending */
+  *[Symbol.iterator](): IterableIterator<number> {
+    for (let word = 0; word < this.bits.length; word++) {
+      // takes the lowest bit until there is none
+      for (let bits = this.bits[word]; bits !== 0; bits &= bits - 1) {
+        yield this.expressIDs[word * 32 + 31 - Math.clz32(bits & -bits)];
+      }
+    }
+  }
+}
+
 /** Options for `IfcAPI.CreateLineIndex` */
 export interface LineIndexOptions {
   /** Keep what each line refers to, for `LineIndex.getReferences`. Takes 4 bytes per line and 4 per reference. */
@@ -396,15 +454,6 @@ export class LineIndex {
   }
 
   private find(expressID: number): number {
-    const ids = this.lines.expressIDs;
-    let low = 0;
-    let high = this.size - 1;
-    while (low <= high) {
-      const middle = (low + high) >>> 1;
-      if (ids[middle] === expressID) return middle;
-      if (ids[middle] < expressID) low = middle + 1;
-      else high = middle - 1;
-    }
-    return -1;
+    return findExpressID(this.lines.expressIDs, expressID);
   }
 }

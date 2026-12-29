@@ -4,7 +4,7 @@
 
 import { FromRawLineData, InheritanceDef, InversePropertyDef } from "../ifc-schema";
 import type { RawLineData } from "../web-ifc-api";
-import type { LineIndex } from "./line-index";
+import { type LineIndex, LineSet } from "./line-index";
 
 const REF = 5;
 /** Number of lines that are read together to find what they refer to */
@@ -118,7 +118,40 @@ export class LineResolver {
     return this.parser.ParseHeaderLine(this.index.header, headerType);
   }
 
-  /** Lets go of what was read to find inverse properties */
+  /**
+   * Finds the lines that lines need: the lines themselves, those they refer to, and so on. Does not read the source.
+   * The lines can be anywhere in the file, before or after those that refer to them.
+   * A relation brings in all its members: to leave some out, start from those of its references that are wanted.
+   * @param expressIDs lines to start from, in any order
+   * @returns the lines, without those that the file does not have
+   * @throws if the index was created without the `references` option
+   */
+  collect(expressIDs: Iterable<number>): LineSet {
+    const found = new LineSet(this.index);
+    const next: number[] = [];
+    for (const expressID of expressIDs) if (found.add(expressID)) next.push(expressID);
+    while (next.length > 0) {
+      for (const reference of this.index.getReferences(next.pop()!)) if (found.add(reference)) next.push(reference);
+    }
+    return found;
+  }
+
+  /**
+   * Finds the lines of a type that refer to lines, such as the IFCSTYLEDITEM of geometry. The first use for a type and
+   * position reads all the lines of that type. What they refer to is kept for the next use.
+   * @param expressIDs lines that are referred to
+   * @param type type code of the lines that refer to them. Does not include subtypes.
+   * @param position index of the argument with the reference, or the list of references
+   * @returns express IDs of the lines, each one once
+   */
+  async getReferrers(expressIDs: Iterable<number>, type: number, position: number): Promise<number[]> {
+    const referrers = await this.readReferrers(type, position);
+    const found = new Set<number>();
+    for (const expressID of expressIDs) for (const referrer of referrers.get(expressID)) found.add(referrer);
+    return [...found];
+  }
+
+  /** Lets go of what was read to find which lines refer to others */
   clear() {
     this.referrers.clear();
   }
@@ -127,7 +160,7 @@ export class LineResolver {
     for (const [name, type, position, isSet] of InversePropertyDef[this.schema][line.type] ?? []) {
       if (inversePropKey && name !== inversePropKey) continue;
       const types: number[] = [type, ...(InheritanceDef[this.schema][type] ?? [])];
-      const referrers = await Promise.all(types.map((t) => this.getReferrers(t, position)));
+      const referrers = await Promise.all(types.map((t) => this.readReferrers(t, position)));
       let expressIDs = referrers.flatMap((r) => r.get(line.expressID));
       if (!isSet) expressIDs = expressIDs.slice(0, 1);
       const values = flatten
@@ -137,7 +170,7 @@ export class LineResolver {
     }
   }
 
-  private getReferrers(type: number, position: number): Promise<Referrers> {
+  private readReferrers(type: number, position: number): Promise<Referrers> {
     const key = `${type}:${position}`;
     let referrers = this.referrers.get(key);
     if (!referrers) {

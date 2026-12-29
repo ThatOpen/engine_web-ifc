@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, IfcAPI, LineResolver, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
+import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, IFCRELAGGREGATES, IFCSTYLEDITEM, IfcAPI, LineResolver, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
 
 const file = (lines: string[], schema = "FILE_SCHEMA(('IFC4'));") => new TextEncoder().encode(
 	`ISO-10303-21;HEADER;FILE_DESCRIPTION(('a;b'),'2;1');FILE_NAME('caf\\X2\\00E9\\X0\\','',(''),(''),'','','');${schema}ENDSEC;DATA;${lines.join("\n")}ENDSEC;END-ISO-10303-21;`);
@@ -184,6 +184,68 @@ describe('LineResolver', () => {
 		const curve = await lines.getLine(1, true);
 		expect(curve.Trim1.map((t: any) => t.expressID ?? t.value)).toEqual([3, 3.5]);
 		expect(curve.Trim2.map((t: any) => t.expressID ?? t.value)).toEqual([2, 3]);
+	});
+
+	describe('relations between lines', () => {
+		const bytes = file([
+			"#1=IFCWALL($,#9,$,$,$,#2,#4,$,$);",
+			"#2=IFCLOCALPLACEMENT($,#3);",
+			"#3=IFCAXIS2PLACEMENT3D(#99,$,$);",
+			"#4=IFCSHAPEREPRESENTATION(#5,'#6','',(#7,#8));",
+			"#5=IFCLOCALPLACEMENT(#5,#4);", // refers to itself, and back
+			"#6=IFCWALL($,$,$,$,$,#2,$,$,$);",
+			"#7=IFCDIRECTION((0.));",
+			"#8=IFCDIRECTION((1.));",
+			"#10=IFCSTYLEDITEM(#8,(#12),$);",
+			"#11=IFCSTYLEDITEM(#7,(#12,#8),$);",
+			"#12=IFCRELAGGREGATES('',$,$,$,#1,(#6,#7,#6));",
+		]);
+		const sorted = (ids: Iterable<number>) => [...ids].sort((a, b) => a - b);
+		const withReferences = async () => ifcApi.CreateLineResolver(await ifcApi.CreateLineIndex(callback(bytes), { references: true }));
+
+		test('collects the lines that lines need', async () => {
+			const lines = await withReferences();
+			expect(sorted(lines.collect([1]))).toEqual([1, 2, 3, 4, 5, 7, 8]);
+			expect(sorted(lines.collect([6, 99]))).toEqual([2, 3, 6]);
+		});
+
+		test('collects the same lines whatever their order in the file and in the call', async () => {
+			const content = ["#1=IFCWALL(#5,#3);", "#2=IFCWALL(#3);", "#3=IFCWALL(#4);", "#4=IFCWALL($);", "#5=IFCWALL(#2);", "#6=IFCWALL(#1);"];
+			for (const order of [content, [...content].reverse(), [3, 0, 5, 2, 4, 1].map((i) => content[i])]) {
+				const lines = ifcApi.CreateLineResolver(await ifcApi.CreateLineIndex(callback(file(order)), { references: true }));
+				for (const ids of [[1, 2], [2, 1], new Set([4, 1])]) expect(sorted(lines.collect(ids))).toEqual([1, 2, 3, 4, 5]);
+			}
+		});
+
+		test('collects a set of lines', async () => {
+			const lines = await withReferences();
+			const found = lines.collect([1, 1, 99]);
+			expect(found.size).toBe(7);
+			expect([...found]).toEqual([1, 2, 3, 4, 5, 7, 8]);
+			expect([2, 6, 99].map((id) => found.has(id))).toEqual([true, false, false]);
+			expect([2, 6, 99, 6].map((id) => found.add(id))).toEqual([false, true, false, false]);
+			expect([...found]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+			expect([...lines.collect([])]).toEqual([]);
+		});
+
+		test('collects many lines, also when they refer to each other', async () => {
+			const content = Array.from({ length: 100 }, (_, i) => `#${3 * i + 1}=IFCWALL(#${3 * ((i + 7) % 100) + 1});`);
+			const lines = ifcApi.CreateLineResolver(await ifcApi.CreateLineIndex(callback(file(content)), { references: true }));
+			expect([...lines.collect([1])]).toEqual(Array.from({ length: 100 }, (_, i) => 3 * i + 1));
+		});
+
+		test('collects only with references in the index', async () => {
+			const lines = await resolver(bytes);
+			expect(() => lines.collect([1])).toThrow("references: true");
+		});
+
+		test('finds the lines that refer to lines', async () => {
+			const lines = await resolver(bytes);
+			expect(await lines.getReferrers([7, 8, 1], IFCSTYLEDITEM, 0)).toEqual([11, 10]);
+			expect(await lines.getReferrers([12, 8], IFCSTYLEDITEM, 1)).toEqual([10, 11]);
+			expect(await lines.getReferrers([6, 7], IFCRELAGGREGATES, 5)).toEqual([12]);
+			expect(await lines.getReferrers([6], IFCRELAGGREGATES, 4)).toEqual([]);
+		});
 	});
 
 	describe('inverse properties', () => {
