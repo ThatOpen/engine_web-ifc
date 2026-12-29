@@ -18,7 +18,7 @@ const OTHER_SOURCE = "The source is not the file that was indexed";
 interface LineScanner {
   /**
    * Finds the lines in a part of a file, and hands them over as columns that are only valid during the call.
-   * Returns how much of the part was used, or -1 if the file is malformed.
+   * Returns how much of the part was used, -1 if the file is malformed, or -2 if an express ID exceeds 32 bits.
    */
   ScanLines(
     part: Uint8Array,
@@ -141,6 +141,7 @@ export class LineIndex {
           } else if (expressIDs[i] !== 0) lines.push(expressIDs[i], type, offset + offsets[i], lengths[i]);
         }
       });
+      if (used === -2) throw new Error(`Express IDs over ${0xffffffff} are not supported`);
       if (used < 0) throw new Error("Malformed IFC file");
       offset += used;
       part = part.slice(used);

@@ -86,7 +86,8 @@ bool IfcTokenStream::SetTokenSource(std::istream &requestData)
           failed = chunk.HasParseError();
           chunk.Clear(true);
       }
-      result.unterminated = failed && fileStream.IsAtEnd();
+      result.idTooLarge = lineTracker.HasIdTooLarge();
+      result.unterminated = failed && !result.idTooLarge && fileStream.IsAtEnd();
       result.malformed = failed && !result.unterminated;
       result.consumed = lineTracker.GetEnd();
       if (!failed && !lineTracker.IsInLine())

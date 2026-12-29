@@ -48,6 +48,8 @@ namespace webifc::parsing
     bool unterminated = false;
     // the part has a value that is not valid, whatever follows it
     bool malformed = false;
+    // it is malformed because of an express ID, or a reference to one, that does not fit 32 bits
+    bool idTooLarge = false;
   };
 
   // Rounding of token chunk sizes fitted to a small source, and the read size of the line counting pass
@@ -202,6 +204,9 @@ namespace webifc::parsing
                   _end = offset;
                 }
               }
+              // An express ID or a reference that does not fit 32 bits
+              void IdTooLarge() { _idTooLarge = true; }
+              bool HasIdTooLarge() const { return _idTooLarge; }
               // Whether a line has started that has not ended
               bool IsInLine() const { return _started; }
               // End of the last line
@@ -218,6 +223,7 @@ namespace webifc::parsing
               size_t _start = 0;
               size_t _end = 0;
               bool _started = false;
+              bool _idTooLarge = false;
         };
         class IfcTokenChunk
         {

@@ -81,3 +81,15 @@ TEST(ScanLinesTellsUnterminatedFromMalformed)
     std::vector<ScannedLine> lines;
     ASSERT(Scan("#1=IFCSLAB(\"0G\");#2=IFCWALL($);", 16, lines).malformed);
 }
+
+TEST(ScanLinesReportsAnIdOver32Bits)
+{
+    std::vector<ScannedLine> lines;
+    ASSERT(!Scan("#4294967295=IFCWALL(#4294967295);", 16, lines).malformed);
+    ASSERT(lines.size() == 1 && lines[0].expressID == 4294967295);
+    for (const char *source : {"#4294967296=IFCWALL($);", "#1=IFCWALL(#10000000000);", "#4294967296"})
+    {
+        const auto scan = Scan(source, 16, lines);
+        ASSERT(scan.malformed && scan.idTooLarge && !scan.unterminated);
+    }
+}

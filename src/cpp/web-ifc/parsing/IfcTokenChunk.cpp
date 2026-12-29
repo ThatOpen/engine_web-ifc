@@ -138,16 +138,23 @@ namespace webifc::parsing
           const size_t offset = _fileStream->GetRef();
           _fileStream->Forward();
           uint32_t num = 0;
+          bool tooLarge = false;
           char c = _fileStream->Get();
           while (c >= '0' &&  c <= '9')
           {
-            num = num * 10 + (c - '0');
+            const uint32_t digit = c - '0';
+            tooLarge = tooLarge || num > (UINT32_MAX - digit) / 10;
+            num = num * 10 + digit;
             _fileStream->Forward();
             c = _fileStream->Get();
           }
           Push<uint8_t>(IfcTokenType::REF);
           Push<uint32_t>(num);
-          if (_lineTracker != nullptr) _lineTracker->Ref(num, offset);
+          if (_lineTracker != nullptr)
+          {
+            if (tooLarge) { _lineTracker->IdTooLarge(); Fail("Express ID exceeds 32 bits"); return; }
+            _lineTracker->Ref(num, offset);
+          }
           // skip next advance
           continue;
         }

@@ -73,7 +73,8 @@ int OpenModel(webifc::manager::LoaderSettings settings, emscripten::val callback
 
 // Finds the lines in a part of a file, without a model. They are handed over in batches, as columns: express IDs, type
 // codes, offsets in the part and lengths. The arrays are views into wasm memory, valid until onLines returns.
-// Returns how much of the part was used: the next part has to start there. Returns -1 if the file is malformed.
+// Returns how much of the part was used: the next part has to start there. Returns -1 if the file is malformed, and -2 if
+// that is because of an express ID that does not fit 32 bits.
 int ScanLines(std::string part, bool isLast, emscripten::val onLines)
 {
     constexpr size_t CHUNK_SIZE = 1 << 20;
@@ -104,6 +105,7 @@ int ScanLines(std::string part, bool isLast, emscripten::val onLines)
             lengths.push_back(length);
             if (expressIDs.size() == BATCH_SIZE) flush();
         });
+    if (scan.idTooLarge) return -2;
     if (scan.malformed || (isLast && scan.unterminated)) return -1;
     flush();
     return static_cast<int>(scan.consumed);

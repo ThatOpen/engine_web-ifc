@@ -45,7 +45,7 @@ describe('LineIndex', () => {
 		["an unknown type", ["#1=IFCNOTATYPE($);", "#2=IFCSLAB($);"]],
 		["IDs out of order", ["#9=IFCWALL($);", "#1=IFCSLAB($);", "#5=IFCWALL(#9);"]],
 		["a repeated ID", ["#3=IFCWALL('first');", "#1=IFCSLAB($);", "#3=IFCSLAB('last');"]],
-		["an ID over 32 bits", ["#1=IFCWALL($);", "#1000000000000=IFCSLAB($);"]],
+		["the largest ID", ["#1=IFCWALL(#4294967295);", "#4294967295=IFCSLAB($);"]],
 		["a comment closed by its opening star", ["/*/#1=IFCWALL($);", "#2=IFCSLAB($);"]],
 		["an ID without a type", ["#5;", "#6=IFCWALL($);", "#7=IFCSLAB($);"]],
 		["binary and enumeration values", ["#1=IFCWALL(\"0FF\",.T.,.ELEMENT.,-1.5E-3);", "#2=IFCSLAB($);"]],
@@ -102,6 +102,12 @@ describe('LineIndex', () => {
 		expect(ifcApi.OpenModel(bytes)).toBe(-1);
 		await expect(ifcApi.CreateLineIndex(callback(bytes))).rejects.toThrow("Malformed");
 		await expect(LineIndex.create(callback(bytes), ifcApi.wasmModule, 16)).rejects.toThrow("Malformed");
+	});
+
+	test.each(["#4294967296=IFCSLAB($);", "#1000000000000=IFCSLAB($);", "#2=IFCSLAB(#4294967297);", "#99999999999999999999999=IFCSLAB($);"])('rejects an ID over 32 bits: %s', async (line) => {
+		const bytes = file("#1=IFCWALL($);", line);
+		await expect(ifcApi.CreateLineIndex(callback(bytes))).rejects.toThrow("Express IDs over 4294967295");
+		await expect(LineIndex.create(callback(bytes), ifcApi.wasmModule, 7)).rejects.toThrow("Express IDs over 4294967295");
 	});
 
 	test('ignores a last line without a semicolon, as the loader does', async () => {
