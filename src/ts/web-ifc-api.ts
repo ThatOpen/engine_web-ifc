@@ -715,6 +715,7 @@ export class IfcAPI {
   /**
    * Finds where each line of an IFC file is, without opening a model: the file is read once, in
    * parts, and not kept in memory. Lines are then read from the source when asked for.
+   * To not read the file again the next time, store what LineIndex.save returns and use LineIndex.load.
    * @param source a Blob or File, or a function of signature (offset:number, size: number) => Uint8Array | Promise<Uint8Array>
    * that will retrieve the IFC data. It is kept by the index, and its content must not change: a Blob of a file that
    * changed can no longer be read, but a function has to see to that itself. In Node, fs.openAsBlob opens a file as a Blob.

@@ -7,6 +7,13 @@ import { type LineRange, type LineSource, PagedReader, readSource } from "./line
 
 const PART_SIZE = 4 * 1024 * 1024;
 
+/** Starts what `save` returns: "IFCLIDX" and the version of the format, to increase when it changes */
+const SIGNATURE = new Uint8Array([0x49, 0x46, 0x43, 0x4c, 0x49, 0x44, 0x58, 1]);
+/** The signature, and the numbers that say how long the parts after them are */
+const PRELUDE_SIZE = 40;
+
+const OTHER_SOURCE = "The source is not the file that was indexed";
+
 /** The part of the wasm module that finds lines */
 interface LineScanner {
   /**
@@ -86,16 +93,27 @@ function sortLines(lines: LineColumns): LineColumns {
 
 /**
  * Where each line of an IFC file is, so that lines can be read when needed instead of holding the
- * file in memory. Takes 20 bytes per line. Created by `IfcAPI.CreateLineIndex`.
+ * file in memory. Takes 20 bytes per line. Created by `IfcAPI.CreateLineIndex`, or from a saved index by `load`.
  */
 export class LineIndex {
   /** The header lines of the file: FILE_DESCRIPTION, FILE_NAME and FILE_SCHEMA, one after the other */
   readonly header: Uint8Array;
+  private readonly headerRanges: LineRange[];
+  /** bytes in the source */
+  private readonly sourceSize: number;
   private readonly lines: LineColumns;
   private readonly reader: PagedReader;
 
-  private constructor(source: LineSource, lines: LineColumns, header: Uint8Array) {
+  private constructor(
+    source: LineSource,
+    sourceSize: number,
+    lines: LineColumns,
+    header: Uint8Array,
+    headerRanges: LineRange[]
+  ) {
     this.header = header;
+    this.headerRanges = headerRanges;
+    this.sourceSize = sourceSize;
     this.lines = lines;
     this.reader = new PagedReader(source);
   }
@@ -104,6 +122,7 @@ export class LineIndex {
   static async create(source: LineSource, scanner: LineScanner, partSize = PART_SIZE): Promise<LineIndex> {
     const lines = new LineColumns(4096);
     let header = new Uint8Array(0);
+    const headerRanges: LineRange[] = [];
     /** what was read but not used yet, which starts at `offset` */
     let part = new Uint8Array(0);
     let offset = 0;
@@ -118,6 +137,7 @@ export class LineIndex {
           const type = types[i];
           if (type === FILE_DESCRIPTION || type === FILE_NAME || type === FILE_SCHEMA) {
             header = concat(header, part.subarray(offsets[i], offsets[i] + lengths[i]));
+            headerRanges.push({ offset: offset + offsets[i], length: lengths[i] });
           } else if (expressIDs[i] !== 0) lines.push(expressIDs[i], type, offset + offsets[i], lengths[i]);
         }
       });
@@ -126,7 +146,79 @@ export class LineIndex {
       part = part.slice(used);
       size = Math.max(partSize, part.byteLength);
     }
-    return new LineIndex(source, sortLines(lines), header);
+    return new LineIndex(source, offset + part.byteLength, sortLines(lines), header, headerRanges);
+  }
+
+  /**
+   * Creates an index from what `save` returned, without reading the whole file again. Does not need
+   * `IfcAPI.Init`.
+   *
+   * Checks that the source has the size and the header lines, which include the time stamp of the file, that it
+   * had when it was indexed. This does not find every change: use a key for a source that may be edited in place.
+   * @param source the file that was indexed, see `IfcAPI.CreateLineIndex`
+   * @param data what `save` returned. It is copied.
+   * @param key has to be the key that was given to `save`, if any
+   * @throws if the data is damaged or of another version, or if the source is not the file that was indexed.
+   * Use `IfcAPI.CreateLineIndex` then.
+   */
+  static async load(source: LineSource, data: Uint8Array, key = ""): Promise<LineIndex> {
+    // a copy is aligned, as the columns have to be
+    const bytes = new Uint8Array(data);
+    if (bytes.byteLength < PRELUDE_SIZE || SIGNATURE.some((byte, i) => bytes[i] !== byte)) {
+      throw new Error("Not a line index, or one of another version");
+    }
+    const [sourceSize, count, headerCount, keySize] = new Float64Array(bytes.buffer, 8, 4);
+    const offsetsStart = PRELUDE_SIZE + headerCount * 16;
+    const idsStart = offsetsStart + count * 8;
+    const headerStart = idsStart + count * 12;
+    if (!(headerStart <= bytes.byteLength)) throw new Error("Damaged line index");
+    const ranges = new Float64Array(bytes.buffer, PRELUDE_SIZE, headerCount * 2);
+    const headerRanges = Array.from({ length: headerCount }, (_, i) => ({
+      offset: ranges[2 * i],
+      length: ranges[2 * i + 1],
+    }));
+    const keyStart = headerRanges.reduce((position, { length }) => position + length, headerStart);
+    if (keyStart + keySize !== bytes.byteLength) throw new Error("Damaged line index");
+    if (new TextDecoder().decode(bytes.subarray(keyStart)) !== key) throw new Error(OTHER_SOURCE);
+
+    const lines = new LineColumns(0);
+    lines.count = count;
+    lines.offsets = new Float64Array(bytes.buffer, offsetsStart, count);
+    lines.expressIDs = new Uint32Array(bytes.buffer, idsStart, count);
+    lines.types = new Uint32Array(bytes.buffer, idsStart + count * 4, count);
+    lines.lengths = new Uint32Array(bytes.buffer, idsStart + count * 8, count);
+    const index = new LineIndex(source, sourceSize, lines, bytes.subarray(headerStart, keyStart), headerRanges);
+    await index.checkSource(source);
+    return index;
+  }
+
+  /**
+   * Gets the index as bytes, to store it or to send it to a worker, and create it again with `load`.
+   * Takes 20 bytes per line. Does not include the source.
+   * @param key tells versions of the source apart, for example its modification date, ETag or hash. `load` fails
+   * if it is given another one.
+   */
+  save(key = ""): Uint8Array {
+    const keyBytes = new TextEncoder().encode(key);
+    const { count, offsets, expressIDs, types, lengths } = this.lines;
+    const ranges = this.headerRanges.flatMap(({ offset, length }) => [offset, length]);
+    const columns = [
+      SIGNATURE,
+      new Float64Array([this.sourceSize, count, this.headerRanges.length, keyBytes.byteLength, ...ranges]),
+      offsets,
+      expressIDs,
+      types,
+      lengths,
+      this.header,
+      keyBytes,
+    ];
+    const result = new Uint8Array(columns.reduce((size, column) => size + column.byteLength, 0));
+    let position = 0;
+    for (const column of columns) {
+      result.set(new Uint8Array(column.buffer, column.byteOffset, column.byteLength), position);
+      position += column.byteLength;
+    }
+    return result;
   }
 
   /** Number of lines, not counting header lines */
@@ -182,6 +274,18 @@ export class LineIndex {
   readLines(expressIDs: number[]): Promise<Uint8Array> {
     const ranges = expressIDs.map((id) => this.getLineRange(id));
     return this.reader.read(ranges.filter((range): range is LineRange => range !== undefined));
+  }
+
+  private async checkSource(source: LineSource) {
+    // the last byte has to be there, and none after it
+    const start = Math.max(this.sourceSize - 1, 0);
+    const end = await readSource(source, start, 2);
+    let same = start + end.byteLength === this.sourceSize;
+    if (same) {
+      const header = await this.reader.read(this.headerRanges);
+      same = header.every((byte, i) => byte === this.header[i]);
+    }
+    if (!same) throw new Error(OTHER_SOURCE);
   }
 
   private find(expressID: number): number {

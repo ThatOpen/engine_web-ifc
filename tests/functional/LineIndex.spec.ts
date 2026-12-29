@@ -184,3 +184,89 @@ describe('LineSource', () => {
 		expect(text(await index.readLine(1))).toBe("#1=IFCWALL('a');");
 	});
 });
+
+describe('save and load', () => {
+	const lines = ["#9=IFCWALL('a');", "#1=IFCSLAB('b');", "#5=IFCWALL(#9);"];
+	const bytes = file(...lines);
+	const save = async (source: Uint8Array) => (await ifcApi.CreateLineIndex(callback(source))).save();
+	const contents = (index: LineIndex) =>
+		Array.from(index.getAllLines(), (id) => [id, index.getLineType(id), index.getLineRange(id)]);
+
+	test.each(["C20-Institute-Var-2.ifc", "dental_clinic.ifc"])('gives the same index back for %s', async (name) => {
+		const source = new Blob([fs.readFileSync(path.join(__dirname, '../ifcfiles/public', name))]);
+		const index = await ifcApi.CreateLineIndex(source);
+		const data = index.save();
+		const loaded = await LineIndex.load(source, data);
+		expect(contents(loaded)).toEqual(contents(index));
+		expect(loaded.header).toEqual(index.header);
+		expect(Buffer.compare(loaded.save(), data)).toBe(0);
+
+		const ids = Array.from(index.getAllLines().subarray(0, 1000));
+		expect(await ifcApi.CreateLineResolver(loaded).getLines(ids)).toEqual(await ifcApi.CreateLineResolver(index).getLines(ids));
+	});
+
+	test('reads lines, whatever the alignment of the data, which is copied', async () => {
+		const data = await save(bytes);
+		for (const shift of [0, 1, 4]) {
+			const shifted = Buffer.alloc(data.length + shift);
+			shifted.set(data, shift);
+			const index = await LineIndex.load(callback(bytes, 5), shifted.subarray(shift));
+			shifted.fill(0);
+			expect(text(await index.readLines([9, 1, 5]))).toBe(lines.join(""));
+			expect(index.getLineIDsInFileOrder(IFCWALL)).toEqual([9, 5]);
+		}
+	});
+
+	test('works without lines or a header', async () => {
+		for (const source of [file(), new Uint8Array(0)]) {
+			expect((await LineIndex.load(callback(source), await save(source))).size).toBe(0);
+		}
+	});
+
+	test('keeps offsets over 32 bits', async () => {
+		const gap = 5 * 2 ** 32;
+		const data = await save(bytes);
+		const view = new DataView(data.buffer);
+		view.setFloat64(8, view.getFloat64(8, true) + gap, true);
+		const offsets = 40 + 3 * 16;
+		for (let i = 0; i < 3; i++) view.setFloat64(offsets + i * 8, view.getFloat64(offsets + i * 8, true) + gap, true);
+		// the header where it was, and the lines after the gap
+		const source: ModelLoadCallback = (offset, size) =>
+			offset < bytes.length ? callback(bytes)(offset, size) : callback(bytes)(Math.max(offset - gap, 0), size);
+		const index = await LineIndex.load(source, data);
+		expect(index.getLineRange(9)!.offset).toBeGreaterThan(gap);
+		expect((await LineIndex.load(source, index.save())).getLineRange(9)).toEqual(index.getLineRange(9));
+	});
+
+	test('rejects a source that is not the one that was indexed', async () => {
+		const data = await save(bytes);
+		const stamped = Buffer.from(Buffer.from(bytes).toString().replace("2;1", "2;2"));
+		for (const other of [file(...lines, "#6=IFCWALL($);"), file(lines[0]), new Uint8Array(0), stamped]) {
+			await expect(LineIndex.load(callback(other), data)).rejects.toThrow("not the file that was indexed");
+			await expect(LineIndex.load(new Blob([other]), data)).rejects.toThrow("not the file that was indexed");
+		}
+	});
+
+	test('rejects a key that is not the one it was saved with', async () => {
+		const index = await ifcApi.CreateLineIndex(callback(bytes));
+		for (const key of ["", '"é☃-1"']) {
+			const loaded = await LineIndex.load(callback(bytes), index.save(key), key);
+			expect(text(await loaded.readLine(1))).toBe(lines[1]);
+			expect(loaded.header).toEqual(index.header);
+			await expect(LineIndex.load(callback(bytes), index.save(key), key + "2")).rejects.toThrow("not the file that was indexed");
+		}
+		await expect(LineIndex.load(callback(bytes), index.save("1"))).rejects.toThrow("not the file that was indexed");
+	});
+
+	test('rejects data that is not an index', async () => {
+		const data = await save(bytes);
+		const otherVersion = data.slice();
+		otherVersion[7]++;
+		for (const wrong of [new Uint8Array(0), bytes, otherVersion]) {
+			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("another version");
+		}
+		for (const wrong of [data.subarray(0, 40), data.subarray(0, -1), Buffer.concat([data, Buffer.alloc(1)])]) {
+			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("Damaged");
+		}
+	});
+});
