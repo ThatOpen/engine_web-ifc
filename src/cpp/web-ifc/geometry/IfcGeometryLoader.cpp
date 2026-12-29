@@ -2010,6 +2010,101 @@ namespace webifc::geometry
     return GetCurve(expressID, dimensions);
   }
 
+  namespace
+  {
+    struct PolynomialCurve
+    {
+      std::vector<double> x, y, z;
+      bool is3D;
+
+      static double EvaluatePolynomial(const std::vector<double> &coefficients, double parameter)
+      {
+        double value = 0.0;
+        for (auto it = coefficients.rbegin(); it != coefficients.rend(); ++it)
+        {
+          value = value * parameter + *it;
+        }
+        return value;
+      }
+
+      static double EvaluatePolynomialDerivative(const std::vector<double> &coefficients, double parameter)
+      {
+        double value = 0.0;
+        for (size_t i = coefficients.size(); i > 1; --i)
+        {
+          value = value * parameter + coefficients[i - 1] * static_cast<double>(i - 1);
+        }
+        return value;
+      }
+
+      glm::dvec3 Point(double parameter) const
+      {
+        return glm::dvec3(EvaluatePolynomial(x, parameter),
+                          EvaluatePolynomial(y, parameter),
+                          is3D ? EvaluatePolynomial(z, parameter) : 0.0);
+      }
+
+      glm::dvec3 Derivative(double parameter) const
+      {
+        return glm::dvec3(EvaluatePolynomialDerivative(x, parameter),
+                          EvaluatePolynomialDerivative(y, parameter),
+                          is3D ? EvaluatePolynomialDerivative(z, parameter) : 0.0);
+      }
+
+      double Speed(double parameter) const
+      {
+        return glm::length(Derivative(parameter));
+      }
+
+      double ArcLength(double parameter) const
+      {
+        const int intervals = 256;
+        double h = parameter / intervals;
+        double sum = Speed(0.0) + Speed(parameter);
+        for (int i = 1; i < intervals; ++i)
+        {
+          sum += Speed(h * i) * (i % 2 == 1 ? 4.0 : 2.0);
+        }
+        return sum * h / 3.0;
+      }
+
+      // The arc length grows monotonically with |u|, so bracket the target and bisect.
+      double ParameterAtLength(double length) const
+      {
+        if (length == 0.0)
+        {
+          return 0.0;
+        }
+        const double sign = length < 0.0 ? -1.0 : 1.0;
+        const double target = std::abs(length);
+        double low = 0.0;
+        double high = std::max(target, 1.0);
+        for (int i = 0; i < 64 && ArcLength(sign * high) * sign < target; ++i)
+        {
+          low = high;
+          high *= 2.0;
+        }
+        if (!std::isfinite(high) || ArcLength(sign * high) * sign < target)
+        {
+          return std::numeric_limits<double>::quiet_NaN();
+        }
+        for (int i = 0; i < 200 && high - low > 1e-12 * high; ++i)
+        {
+          double middle = 0.5 * (low + high);
+          if (ArcLength(sign * middle) * sign < target)
+          {
+            low = middle;
+          }
+          else
+          {
+            high = middle;
+          }
+        }
+        return sign * 0.5 * (low + high);
+      }
+    };
+  }
+
   void IfcGeometryLoader::ComputeCurve(uint32_t expressID, IfcCurve &curve, const ComputeCurveParams& params) const
   {
     ComputeCurve(expressID, curve, params, _loader.GetLineType(expressID));
@@ -3337,6 +3432,196 @@ namespace webifc::geometry
       if (condition)
       {
         std::reverse(curve.points.begin(), curve.points.end());
+      }
+
+      break;
+    }
+    case schema::IFCPOLYNOMIALCURVE:
+    {
+      _loader.MoveToArgumentOffset(expressID, 0);
+      uint32_t positionID = _loader.GetRefArgument();
+
+      auto readOptionalCoefficients = [&](uint32_t argumentIndex)
+      {
+        std::vector<double> coefficients;
+        _loader.MoveToArgumentOffset(expressID, argumentIndex);
+        if (_loader.GetTokenType() == parsing::IfcTokenType::EMPTY)
+        {
+          return coefficients;
+        }
+
+        _loader.StepBack();
+        auto coefficientSet = _loader.GetSetArgument();
+        coefficients.reserve(coefficientSet.size());
+        for (auto &token : coefficientSet)
+        {
+          coefficients.push_back(_loader.GetDoubleArgument(token));
+        }
+
+        return coefficients;
+      };
+
+      const PolynomialCurve polynomial{
+          readOptionalCoefficients(1), readOptionalCoefficients(2), readOptionalCoefficients(3),
+          params.dimensions == 3};
+
+      if (!params.hasTrim)
+      {
+        spdlog::error("[ComputeCurve({})] IfcPolynomialCurve requires trim range", expressID);
+        break;
+      }
+
+      bool trimTypesSupported =
+          (params.trimStart.trimType == TRIM_BY_PARAMETER || params.trimStart.trimType == TRIM_BY_LENGTH) &&
+          params.trimStart.trimType == params.trimEnd.trimType;
+      if (!trimTypesSupported)
+      {
+        spdlog::error("[ComputeCurve({})] Unsupported trimmingselect for IfcPolynomialCurve", expressID);
+        break;
+      }
+
+      if (polynomial.x.empty() && polynomial.y.empty() && polynomial.z.empty())
+      {
+        spdlog::error("[ComputeCurve({})] IfcPolynomialCurve has no coefficients", expressID);
+        break;
+      }
+
+      bool is2D = params.dimensions == 2;
+
+      glm::dmat3 position2D(1.0);
+      glm::dmat4 position3D(1.0);
+      if (!params.ignorePlacement)
+      {
+        if (is2D)
+        {
+          position2D = GetAxis2Placement2D(positionID);
+        }
+        else
+        {
+          position3D = GetLocalPlacement(positionID);
+        }
+      }
+
+      auto evaluatePoint = [&](double parameter)
+      {
+        const glm::dvec3 localPoint = polynomial.Point(parameter);
+        if (params.ignorePlacement)
+        {
+          return localPoint;
+        }
+
+        if (is2D)
+        {
+          glm::dvec3 transformed = position2D * glm::dvec3(localPoint.x, localPoint.y, 1.0);
+          return glm::dvec3(transformed.x, transformed.y, 0.0);
+        }
+
+        return glm::dvec3(position3D * glm::dvec4(localPoint, 1.0));
+      };
+
+      auto evaluateTangent = [&](double parameter)
+      {
+        const glm::dvec3 localTangent = polynomial.Derivative(parameter);
+        if (params.ignorePlacement)
+        {
+          return localTangent;
+        }
+
+        if (is2D)
+        {
+          return position2D * glm::dvec3(localTangent.x, localTangent.y, 0.0);
+        }
+
+        return glm::dmat3(position3D) * localTangent;
+      };
+
+      double startParameter = params.trimStart.value;
+      double endParameter = params.trimEnd.value;
+      if (params.trimStart.trimType == TRIM_BY_LENGTH)
+      {
+        // Length trims are arc lengths measured from u = 0, converted to the polynomial parameter u.
+        startParameter = polynomial.ParameterAtLength(startParameter);
+        endParameter = polynomial.ParameterAtLength(endParameter);
+        if (std::isnan(startParameter) || std::isnan(endParameter))
+        {
+          spdlog::error("[ComputeCurve({})] IfcPolynomialCurve length trim is out of range", expressID);
+          break;
+        }
+      }
+
+      bool reverseCurve = false;
+      if (startParameter > endParameter)
+      {
+        std::swap(startParameter, endParameter);
+        reverseCurve = true;
+      }
+      if (params.sameSense == TRIM_SENSE_REVERSE)
+      {
+        reverseCurve = !reverseCurve;
+      }
+
+      int numPoints = std::max<int>(_circleSegments, 4);
+
+      std::vector<glm::dvec3> sampledPoints;
+      sampledPoints.reserve(numPoints);
+
+      double delta = (numPoints > 1) ? (endParameter - startParameter) / static_cast<double>(numPoints - 1) : 0.0;
+      for (int i = 0; i < numPoints; ++i)
+      {
+        double parameter = startParameter + delta * static_cast<double>(i);
+        sampledPoints.push_back(evaluatePoint(parameter));
+      }
+      sampledPoints.front() = evaluatePoint(startParameter);
+      sampledPoints.back() = evaluatePoint(endParameter);
+
+      glm::dvec3 firstWorldTangent = evaluateTangent(startParameter);
+      glm::dvec3 lastWorldTangent = evaluateTangent(endParameter);
+
+      if (glm::length(firstWorldTangent) <= EPS_SMALL && sampledPoints.size() > 1)
+      {
+        firstWorldTangent = sampledPoints[1] - sampledPoints[0];
+      }
+      if (glm::length(lastWorldTangent) <= EPS_SMALL && sampledPoints.size() > 1)
+      {
+        lastWorldTangent = sampledPoints[sampledPoints.size() - 1] - sampledPoints[sampledPoints.size() - 2];
+      }
+
+      if (reverseCurve)
+      {
+        std::reverse(sampledPoints.begin(), sampledPoints.end());
+      }
+
+      for (const auto &point : sampledPoints)
+      {
+        curve.Add(point);
+      }
+
+      bool hasStartTangent = glm::length(firstWorldTangent) > EPS_SMALL;
+      bool hasEndTangent = glm::length(lastWorldTangent) > EPS_SMALL;
+      if (hasStartTangent || hasEndTangent)
+      {
+        if (reverseCurve)
+        {
+          if (hasEndTangent)
+          {
+            curve.segmentStartTangents.push_back(-glm::normalize(lastWorldTangent));
+          }
+          if (hasStartTangent)
+          {
+            curve.endTangent = -glm::normalize(firstWorldTangent);
+          }
+        }
+        else
+        {
+          if (hasStartTangent)
+          {
+            curve.segmentStartTangents.push_back(glm::normalize(firstWorldTangent));
+          }
+          if (hasEndTangent)
+          {
+            curve.endTangent = glm::normalize(lastWorldTangent);
+          }
+        }
       }
 
       break;
