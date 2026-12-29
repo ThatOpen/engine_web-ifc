@@ -300,3 +300,51 @@ TEST(StyledBrepShellReportsHasColorTrue)
         ASSERT_EQ(Nearly(placed.color.z, 0.0), true);
     }
 }
+
+// IfcMaterialLayer.Material and IfcMaterialProfile.Material are optional in IFC4:
+// an air gap, for example, is a layer without a material. Such an entry has no
+// colour, is not an error, and leaves the colour to the next layer or profile.
+TEST(LayersAndProfilesWithoutMaterialAreSkippedWithoutErrors)
+{
+    const std::string materials = R"IFC(#80=IFCCOLOURRGB($,0.,0.,1.);
+#81=IFCSURFACESTYLESHADING(#80,$);
+#82=IFCSURFACESTYLE('Blue',.BOTH.,(#81));
+#83=IFCSTYLEDITEM($,(#82),$);
+#84=IFCSTYLEDREPRESENTATION(#5,'Style','Material',(#83));
+#85=IFCMATERIAL('Brick',$,$);
+#86=IFCMATERIALDEFINITIONREPRESENTATION($,$,(#84),#85);
+)IFC";
+    const std::string layers = R"IFC(#87=IFCMATERIALLAYER($,0.05,.T.,'Air gap',$,$,$);
+#88=IFCMATERIALLAYER(#85,0.1,$,$,$,$,$);
+#89=IFCMATERIALLAYERSET((#87,#88),$,$);
+#90=IFCRELASSOCIATESMATERIAL('4kTvXnbbzCWw8lcMd1dR4o',$,$,$,(#34),#89);
+)IFC";
+    const std::string profiles = R"IFC(#87=IFCMATERIALPROFILE($,$,$,#18,$,$);
+#88=IFCMATERIALPROFILE($,$,#85,#18,$,$);
+#89=IFCMATERIALPROFILESET($,$,(#87,#88),$);
+#90=IFCRELASSOCIATESMATERIAL('4kTvXnbbzCWw8lcMd1dR4o',$,$,$,(#34),#89);
+)IFC";
+
+    for (const auto &association : {layers, profiles})
+    {
+        std::string content = STYLED_BOXES_IFC;
+        content.insert(content.rfind("ENDSEC;"), materials + association);
+
+        webifc::schema::IfcSchemaManager schemaManager;
+        webifc::parsing::IfcLoader loader(67108864, 2147483648, 10000, schemaManager);
+        LoadIfcContent(loader, content);
+        webifc::geometry::IfcGeometryProcessor processor(loader, schemaManager, 12, false, 1.0E-01, 3.0E-04, 3.0E-04, 1.0E-10, 1.0E-04, 10, 150);
+
+        auto sink = std::make_shared<ErrorCollectingSink>();
+        auto logger = spdlog::default_logger();
+        logger->sinks().push_back(sink);
+        const auto box = processor.GetFlatMesh(34);
+        logger->sinks().pop_back();
+
+        ASSERT_EQ(sink->errors.size(), 0);
+        ASSERT_EQ(box.geometries.size(), 1);
+        ASSERT_EQ(box.geometries[0].hasColor, true);
+        ASSERT_EQ(Nearly(box.geometries[0].color.x, 0.0), true);
+        ASSERT_EQ(Nearly(box.geometries[0].color.z, 1.0), true);
+    }
+}
