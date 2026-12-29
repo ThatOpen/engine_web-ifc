@@ -1550,9 +1550,9 @@ co@^4.6.0:
   integrity sha512-QVb0dM5HvG+uaxitm8wONl7jltx8dqhfU33DcqtOZcLSVIKSDDLDi7+0LbAKiyI8hD9u42m2YxXSkMGWThaecQ==
 
 collect-v8-coverage@^1.0.2:
-  version "1.0.3"
-  resolved "https://registry.npmjs.org/collect-v8-coverage/-/collect-v8-coverage-1.0.3.tgz"
-  integrity sha512-1L5aqIkwPfiodaMgQunkF1zRhNqifHBmtbbbxcr6yVxxBnliw4TDOW6NxpO8DJLgJ16OT+Y4ztZqP6p/FtXnAw==
+  version "1.0.4"
+  resolved "https://registry.yarnpkg.com/collect-v8-coverage/-/collect-v8-coverage-1.0.4.tgz#89aa4e7cf1f725825facc79605bbebc6cd259d47"
+  integrity sha512-Af8Ku/xEURlKVwvxVhvzIjrg1rKbEdeBNUJO6CJgKVQy3H5lk+VK94iWkkSXu7sSqbqSlFWcCV6pnKU6SWM7qA==
 
 color-convert@^2.0.1:
   version "2.0.1"
