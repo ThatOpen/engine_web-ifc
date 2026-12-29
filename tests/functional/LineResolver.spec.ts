@@ -91,6 +91,13 @@ describe('LineResolver', () => {
 		await expect(resolver(file(values, schema))).rejects.toThrow(/schema/i);
 	});
 
+	test('gives the names of types', async () => {
+		const lines = await resolver(file(["#1=IFCWALL($);", "#2=IFCSLAB($);", "#3=IFCNOTATYPE($);"]));
+		expect([1, 2, 3, 4, 1].map((id) => lines.getLineTypeName(id))).toEqual(["IFCWALL", "IFCSLAB", undefined, undefined, "IFCWALL"]);
+		expect(lines.getTypeCode("IFCRELAGGREGATES")).toBe(IFCRELAGGREGATES);
+		expect(lines.getTypeCode("IfcRelAggregates")).toBe(IFCRELAGGREGATES);
+	});
+
 	test('follows references', async () => {
 		const lines = await resolver(file([
 			"#1=IFCAXIS2PLACEMENT3D(#2,$,#99);",

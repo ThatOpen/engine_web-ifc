@@ -7,6 +7,8 @@ import type { RawLineData } from "../web-ifc-api";
 import { type LineIndex, LineSet } from "./line-index";
 
 const REF = 5;
+/** What the schema gives for a type code it does not know */
+const UNKNOWN_TYPE = "<WEB-IFC-TYPE-UNKNOWN>";
 /** Number of lines that are read together to find what they refer to */
 const BATCH_SIZE = 10000;
 
@@ -32,6 +34,8 @@ export interface ReadAllOptions {
 
 /** The part of the wasm module that parses lines without a model */
 interface LineParser {
+  GetNameFromTypeCode(type: number): string;
+  GetTypeCodeFromName(name: string): number;
   ParseLines(text: Uint8Array, expressIDs: number[]): RawLineData[] | undefined;
   ParseHeaderLine(text: Uint8Array, headerType: number): any;
   /** Pairs of the express ID of a line and one that its argument at `position` refers to */
@@ -49,6 +53,7 @@ export class LineResolver {
   readonly schemaName: string;
   private readonly schema: number;
   private readonly parser: LineParser;
+  private readonly typeNames = new Map<number, string>();
   private readonly referrers = new Map<string, Promise<Referrers>>();
 
   /** @ignore */
@@ -149,6 +154,22 @@ export class LineResolver {
    */
   getHeaderLine(headerType: number): any {
     return this.parser.ParseHeaderLine(this.index.header, headerType);
+  }
+
+  /** Name of the type of a line, such as `IFCWALL`, or undefined if the file has no such line or its type is not known */
+  getLineTypeName(expressID: number): string | undefined {
+    const type = this.index.getLineType(expressID);
+    let name = this.typeNames.get(type);
+    if (name === undefined) {
+      name = this.parser.GetNameFromTypeCode(type).toUpperCase();
+      this.typeNames.set(type, name);
+    }
+    return name === UNKNOWN_TYPE ? undefined : name;
+  }
+
+  /** Type code of a name such as `IFCWALL`, in upper or lower case */
+  getTypeCode(name: string): number {
+    return this.parser.GetTypeCodeFromName(name.toUpperCase());
   }
 
   /**
