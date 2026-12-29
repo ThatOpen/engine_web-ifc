@@ -72,37 +72,45 @@ int OpenModel(webifc::manager::LoaderSettings settings, emscripten::val callback
 }
 
 // Finds the lines in a part of a file, without a model. They are handed over in batches, as columns: express IDs, type
-// codes, offsets in the part and lengths. The arrays are views into wasm memory, valid until onLines returns.
+// codes, offsets in the part, lengths and numbers of references. Then follow the references of all of these lines, one line
+// after the other. The arrays are views into wasm memory, valid until onLines returns.
 // Returns how much of the part was used: the next part has to start there. Returns -1 if the file is malformed, and -2 if
 // that is because of an express ID that does not fit 32 bits.
 int ScanLines(std::string part, bool isLast, emscripten::val onLines)
 {
     constexpr size_t CHUNK_SIZE = 1 << 20;
     constexpr size_t BATCH_SIZE = 1 << 14;
-    std::vector<uint32_t> expressIDs, types, offsets, lengths;
+    std::vector<uint32_t> expressIDs, types, offsets, lengths, referenceCounts, references;
     expressIDs.reserve(BATCH_SIZE);
     types.reserve(BATCH_SIZE);
     lengths.reserve(BATCH_SIZE);
     offsets.reserve(BATCH_SIZE);
+    referenceCounts.reserve(BATCH_SIZE);
     const auto flush = [&]()
     {
         onLines(emscripten::val(emscripten::typed_memory_view(expressIDs.size(), expressIDs.data())),
                 emscripten::val(emscripten::typed_memory_view(types.size(), types.data())),
                 emscripten::val(emscripten::typed_memory_view(offsets.size(), offsets.data())),
-                emscripten::val(emscripten::typed_memory_view(lengths.size(), lengths.data())));
+                emscripten::val(emscripten::typed_memory_view(lengths.size(), lengths.data())),
+                emscripten::val(emscripten::typed_memory_view(referenceCounts.size(), referenceCounts.data())),
+                emscripten::val(emscripten::typed_memory_view(references.size(), references.data())));
         expressIDs.clear();
         types.clear();
         offsets.clear();
         lengths.clear();
+        referenceCounts.clear();
+        references.clear();
     };
     const auto &schemaManager = manager.GetSchemaManager();
     const auto scan = webifc::parsing::IfcTokenStream::ScanLines(part, CHUNK_SIZE,
-        [&](uint32_t expressID, std::string_view label, size_t offset, size_t length)
+        [&](uint32_t expressID, std::string_view label, size_t offset, size_t length, const std::vector<uint32_t> &lineReferences)
         {
             expressIDs.push_back(expressID);
             types.push_back(schemaManager.IfcTypeToTypeCode(label));
             offsets.push_back(offset);
             lengths.push_back(length);
+            referenceCounts.push_back(lineReferences.size());
+            references.insert(references.end(), lineReferences.begin(), lineReferences.end());
             if (expressIDs.size() == BATCH_SIZE) flush();
         });
     if (scan.idTooLarge) return -2;

@@ -42,8 +42,8 @@ import { Properties } from "./helpers/properties";
 export { Properties };
 import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
-import { LineIndex } from "./helpers/line-index";
-export { LineIndex };
+import { LineIndex, type LineIndexOptions } from "./helpers/line-index";
+export { LineIndex, type LineIndexOptions };
 import { type LineReference, LineResolver, toLineObject } from "./helpers/line-resolver";
 export { LineResolver, type LineReference };
 import type { LineSource } from "./helpers/line-reader";
@@ -719,6 +719,7 @@ export class IfcAPI {
    * @param source a Blob or File, or a function of signature (offset:number, size: number) => Uint8Array | Promise<Uint8Array>
    * that will retrieve the IFC data. It is kept by the index, and its content must not change: a Blob of a file that
    * changed can no longer be read, but a function has to see to that itself. In Node, fs.openAsBlob opens a file as a Blob.
+   * @param options whether to keep what each line refers to
    * @returns index of the lines in the file
    * @throws if the file is malformed, where OpenModel would return -1, or if it has an express ID over 4294967295,
    * which OpenModel takes for another one
@@ -732,8 +733,8 @@ export class IfcAPI {
    *
    * const index = await api.CreateLineIndex(file);
    */
-  CreateLineIndex(source: LineSource): Promise<LineIndex> {
-    return LineIndex.create(source, this.wasmModule);
+  CreateLineIndex(source: LineSource, options?: LineIndexOptions): Promise<LineIndex> {
+    return LineIndex.create(source, this.wasmModule, options);
   }
 
   /**

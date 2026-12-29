@@ -60,7 +60,7 @@ describe('LineIndex', () => {
 		// the same, however the source is cut into parts and reads
 		const ranges = Array.from(index.getAllLines(), (id) => [index.getLineType(id), index.getLineRange(id)]);
 		for (const size of [1, 2, 3, 7, 64]) {
-			const chunked = await LineIndex.create(callback(bytes, 5), ifcApi.wasmModule, size);
+			const chunked = await LineIndex.create(callback(bytes, 5), ifcApi.wasmModule, {}, size);
 			expect(Array.from(chunked.getAllLines(), (id) => [chunked.getLineType(id), chunked.getLineRange(id)])).toEqual(ranges);
 		}
 	});
@@ -101,13 +101,13 @@ describe('LineIndex', () => {
 		const bytes = new TextEncoder().encode(header + "#1=IFCWALL($);" + tail);
 		expect(ifcApi.OpenModel(bytes)).toBe(-1);
 		await expect(ifcApi.CreateLineIndex(callback(bytes))).rejects.toThrow("Malformed");
-		await expect(LineIndex.create(callback(bytes), ifcApi.wasmModule, 16)).rejects.toThrow("Malformed");
+		await expect(LineIndex.create(callback(bytes), ifcApi.wasmModule, {}, 16)).rejects.toThrow("Malformed");
 	});
 
 	test.each(["#4294967296=IFCSLAB($);", "#1000000000000=IFCSLAB($);", "#2=IFCSLAB(#4294967297);", "#99999999999999999999999=IFCSLAB($);"])('rejects an ID over 32 bits: %s', async (line) => {
 		const bytes = file("#1=IFCWALL($);", line);
 		await expect(ifcApi.CreateLineIndex(callback(bytes))).rejects.toThrow("Express IDs over 4294967295");
-		await expect(LineIndex.create(callback(bytes), ifcApi.wasmModule, 7)).rejects.toThrow("Express IDs over 4294967295");
+		await expect(LineIndex.create(callback(bytes), ifcApi.wasmModule, {}, 7)).rejects.toThrow("Express IDs over 4294967295");
 	});
 
 	test('ignores a last line without a semicolon, as the loader does', async () => {
@@ -126,6 +126,50 @@ describe('LineIndex', () => {
 			if (!line.startsWith("#" + id) || !line.endsWith(";")) wrong.push(id);
 		}
 		expect(wrong).toEqual([]);
+	});
+});
+
+describe('references', () => {
+	const references = (index: LineIndex) => Object.fromEntries(Array.from(index.getAllLines(), (id) => [id, Array.from(index.getReferences(id))]));
+	const lines = ["#9=IFCWALL(#1,'#7',(#5,IFCLABEL('#8')),#1);", "/* #6 */#1=IFCSLAB($);", "#3=IFCWALL(#9);", "#5=IFCSLAB((((#99,#1),(#5))));", "#3=IFCWALL(#5,#9);"];
+	const expected = { 1: [], 3: [5, 9], 5: [99, 1, 5], 9: [1, 5, 1] };
+
+	test('are those in the arguments of each line, however the source is cut', async () => {
+		const index = await ifcApi.CreateLineIndex(callback(file(...lines)), { references: true });
+		expect(index.hasReferences).toBe(true);
+		expect(references(index)).toEqual(expected);
+		expect(index.getReferences(4)).toHaveLength(0);
+		for (const size of [1, 3, 64]) {
+			expect(references(await LineIndex.create(callback(file(...lines)), ifcApi.wasmModule, { references: true }, size))).toEqual(expected);
+		}
+	});
+
+	test('are saved and loaded', async () => {
+		const source = callback(file(...lines));
+		const data = (await ifcApi.CreateLineIndex(source, { references: true })).save("key");
+		const loaded = await LineIndex.load(source, data, "key");
+		expect(references(loaded)).toEqual(expected);
+		expect(Buffer.compare(loaded.save("key"), data)).toBe(0);
+		await expect(LineIndex.load(source, data.subarray(0, -4), "key")).rejects.toThrow("Damaged");
+	});
+
+	test('are only there if asked for', async () => {
+		const source = callback(file(...lines));
+		const index = await ifcApi.CreateLineIndex(source);
+		for (const each of [index, await LineIndex.load(source, index.save())]) {
+			expect(each.hasReferences).toBe(false);
+			expect(() => each.getReferences(1)).toThrow("references: true");
+		}
+	});
+
+	test.each(["dental_clinic.ifc", "ISSUE_034_HouseZ.ifc"])('are those of the parsed lines of %s', async (name) => {
+		const bytes = fs.readFileSync(path.join(__dirname, '../ifcfiles/public', name));
+		const index = await ifcApi.CreateLineIndex(callback(bytes), { references: true });
+		const modelID = ifcApi.OpenModel(bytes);
+		const find = (value: any): number[] => Array.isArray(value) ? value.flatMap(find) : value?.type === 5 ? [value.value] : Array.isArray(value?.value) ? find(value.value) : [];
+		const wrong = Array.from(index.getAllLines()).filter((id) => index.getReferences(id).join() !== find(ifcApi.GetRawLineData(modelID, id).arguments).join());
+		expect(wrong).toEqual([]);
+		ifcApi.CloseModel(modelID);
 	});
 });
 
@@ -234,7 +278,7 @@ describe('save and load', () => {
 		const data = await save(bytes);
 		const view = new DataView(data.buffer);
 		view.setFloat64(8, view.getFloat64(8, true) + gap, true);
-		const offsets = 40 + 3 * 16;
+		const offsets = 48 + 3 * 16;
 		for (let i = 0; i < 3; i++) view.setFloat64(offsets + i * 8, view.getFloat64(offsets + i * 8, true) + gap, true);
 		// the header where it was, and the lines after the gap
 		const source: ModelLoadCallback = (offset, size) =>
@@ -271,7 +315,7 @@ describe('save and load', () => {
 		for (const wrong of [new Uint8Array(0), bytes, otherVersion]) {
 			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("another version");
 		}
-		for (const wrong of [data.subarray(0, 40), data.subarray(0, -1), Buffer.concat([data, Buffer.alloc(1)])]) {
+		for (const wrong of [data.subarray(0, 48), data.subarray(0, -1), Buffer.concat([data, Buffer.alloc(1)])]) {
 			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("Damaged");
 		}
 	});

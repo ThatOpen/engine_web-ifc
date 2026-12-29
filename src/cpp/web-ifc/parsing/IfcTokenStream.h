@@ -37,8 +37,9 @@ namespace webifc::parsing
   using BinaryLength = uint32_t;
 
   // Receives a line of the source: its express ID (0 if it has none), its first label, and its range in bytes,
-  // from its first reference or label up to and including the closing ';'.
-  using LineCallback = std::function<void(uint32_t expressID, std::string_view label, size_t offset, size_t length)>;
+  // from its first reference or label up to and including the closing ';'. The references are those in its arguments,
+  // in order.
+  using LineCallback = std::function<void(uint32_t expressID, std::string_view label, size_t offset, size_t length, const std::vector<uint32_t> &references)>;
 
   struct LineScan
   {
@@ -187,6 +188,7 @@ namespace webifc::parsing
               {
                 Start(offset);
                 if (_expressID == 0) _expressID = ref;
+                else if (!_label.empty()) _references.push_back(ref);
               }
               void Label(const std::string_view label, const size_t offset)
               {
@@ -197,7 +199,8 @@ namespace webifc::parsing
               {
                 if (!_label.empty())
                 {
-                  _onLine(_expressID, _label, _start, offset - _start);
+                  _onLine(_expressID, _label, _start, offset - _start, _references);
+                  _references.clear();
                   _expressID = 0;
                   _label.clear();
                   _started = false;
@@ -220,6 +223,7 @@ namespace webifc::parsing
               const LineCallback &_onLine;
               uint32_t _expressID = 0;
               std::string _label;
+              std::vector<uint32_t> _references;
               size_t _start = 0;
               size_t _end = 0;
               bool _started = false;

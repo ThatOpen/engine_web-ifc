@@ -8,9 +8,9 @@ import { type LineRange, type LineSource, PagedReader, readSource } from "./line
 const PART_SIZE = 4 * 1024 * 1024;
 
 /** Starts what `save` returns: "IFCLIDX" and the version of the format, to increase when it changes */
-const SIGNATURE = new Uint8Array([0x49, 0x46, 0x43, 0x4c, 0x49, 0x44, 0x58, 1]);
+const SIGNATURE = new Uint8Array([0x49, 0x46, 0x43, 0x4c, 0x49, 0x44, 0x58, 2]);
 /** The signature, and the numbers that say how long the parts after them are */
-const PRELUDE_SIZE = 40;
+const PRELUDE_SIZE = 48;
 
 const OTHER_SOURCE = "The source is not the file that was indexed";
 
@@ -23,7 +23,14 @@ interface LineScanner {
   ScanLines(
     part: Uint8Array,
     isLast: boolean,
-    onLines: (expressIDs: Uint32Array, types: Uint32Array, offsets: Uint32Array, lengths: Uint32Array) => void
+    onLines: (
+      expressIDs: Uint32Array,
+      types: Uint32Array,
+      offsets: Uint32Array,
+      lengths: Uint32Array,
+      referenceCounts: Uint32Array,
+      references: Uint32Array
+    ) => void
   ): number;
 }
 
@@ -62,6 +69,37 @@ class LineColumns {
   }
 }
 
+/** What each line refers to: the references of slot `i` are those from `starts[i]` to `starts[i + 1]` */
+class LineReferences {
+  starts: Uint32Array;
+  ids: Uint32Array;
+
+  constructor(lineCapacity: number, idCapacity: number) {
+    this.starts = new Uint32Array(lineCapacity + 1);
+    this.ids = new Uint32Array(idCapacity);
+  }
+
+  get(slot: number): Uint32Array {
+    return this.ids.subarray(this.starts[slot], this.starts[slot + 1]);
+  }
+
+  /** Sets the references of a slot. Slots have to be set in order. */
+  set(slot: number, ids: Uint32Array) {
+    const start = this.starts[slot];
+    const end = start + ids.length;
+    if (slot + 1 >= this.starts.length) this.starts = grow(this.starts, Math.ceil(slot * 1.5) + 2);
+    if (end > this.ids.length) this.ids = grow(this.ids, Math.max(end, Math.ceil(start * 1.5)));
+    this.ids.set(ids, start);
+    this.starts[slot + 1] = end;
+  }
+}
+
+function grow(array: Uint32Array, length: number) {
+  const result = new Uint32Array(length);
+  result.set(array);
+  return result;
+}
+
 function concat(a: Uint8Array, b: Uint8Array) {
   const result = new Uint8Array(a.byteLength + b.byteLength);
   result.set(a);
@@ -69,31 +107,51 @@ function concat(a: Uint8Array, b: Uint8Array) {
   return result;
 }
 
-/** Sorts lines by express ID, keeping the last of those that share one, as the loader does. */
-function sortLines(lines: LineColumns): LineColumns {
+/**
+ * Sorts lines by express ID, keeping the last of those that share one, as the loader does.
+ * The result takes no more memory than it needs.
+ */
+function sortLines(
+  lines: LineColumns,
+  references?: LineReferences
+): { lines: LineColumns; references?: LineReferences } {
   const ids = lines.expressIDs;
   let sorted = true;
   for (let i = 1; i < lines.count && sorted; i++) sorted = ids[i - 1] < ids[i];
   if (sorted) {
     lines.resize(lines.count);
-    return lines;
+    if (references) {
+      references.starts = references.starts.slice(0, lines.count + 1);
+      references.ids = references.ids.slice(0, references.starts[lines.count]);
+    }
+    return { lines, references };
   }
   const order = new Uint32Array(lines.count);
   for (let i = 0; i < order.length; i++) order[i] = i;
   order.sort((a, b) => ids[a] - ids[b] || a - b);
-  const result = new LineColumns(lines.count);
-  for (let i = 0; i < order.length; i++) {
-    const line = order[i];
-    if (i + 1 < order.length && ids[order[i + 1]] === ids[line]) continue;
+  const kept = order.filter((line, i) => i + 1 === order.length || ids[order[i + 1]] !== ids[line]);
+
+  const result = new LineColumns(kept.length);
+  let size = 0;
+  for (const line of kept) {
     result.push(ids[line], lines.types[line], lines.offsets[line], lines.lengths[line]);
+    if (references) size += references.get(line).length;
   }
-  if (result.count < lines.count) result.resize(result.count);
-  return result;
+  if (!references) return { lines: result };
+  const sortedReferences = new LineReferences(kept.length, size);
+  kept.forEach((line, i) => sortedReferences.set(i, references.get(line)));
+  return { lines: result, references: sortedReferences };
+}
+
+/** Options for `IfcAPI.CreateLineIndex` */
+export interface LineIndexOptions {
+  /** Keep what each line refers to, for `LineIndex.getReferences`. Takes 4 bytes per line and 4 per reference. */
+  references?: boolean;
 }
 
 /**
  * Where each line of an IFC file is, so that lines can be read when needed instead of holding the
- * file in memory. Takes 20 bytes per line. Created by `IfcAPI.CreateLineIndex`, or from a saved index by `load`.
+ * file in memory. Takes 20 bytes per line, without references. Created by `IfcAPI.CreateLineIndex`, or from a saved index by `load`.
  */
 export class LineIndex {
   /** The header lines of the file: FILE_DESCRIPTION, FILE_NAME and FILE_SCHEMA, one after the other */
@@ -102,6 +160,7 @@ export class LineIndex {
   /** bytes in the source */
   private readonly sourceSize: number;
   private readonly lines: LineColumns;
+  private readonly references?: LineReferences;
   private readonly reader: PagedReader;
 
   private constructor(
@@ -109,18 +168,26 @@ export class LineIndex {
     sourceSize: number,
     lines: LineColumns,
     header: Uint8Array,
-    headerRanges: LineRange[]
+    headerRanges: LineRange[],
+    references?: LineReferences
   ) {
     this.header = header;
     this.headerRanges = headerRanges;
     this.sourceSize = sourceSize;
     this.lines = lines;
+    this.references = references;
     this.reader = new PagedReader(source);
   }
 
   /** @ignore */
-  static async create(source: LineSource, scanner: LineScanner, partSize = PART_SIZE): Promise<LineIndex> {
+  static async create(
+    source: LineSource,
+    scanner: LineScanner,
+    options: LineIndexOptions = {},
+    partSize = PART_SIZE
+  ): Promise<LineIndex> {
     const lines = new LineColumns(4096);
+    const references = options.references ? new LineReferences(4096, 4096) : undefined;
     let header = new Uint8Array(0);
     const headerRanges: LineRange[] = [];
     /** what was read but not used yet, which starts at `offset` */
@@ -132,13 +199,17 @@ export class LineIndex {
       const bytes = await readSource(source, offset + part.byteLength, size);
       isLast = bytes.byteLength < size;
       part = concat(part, bytes);
-      const used = scanner.ScanLines(part, isLast, (expressIDs, types, offsets, lengths) => {
-        for (let i = 0; i < expressIDs.length; i++) {
+      const used = scanner.ScanLines(part, isLast, (expressIDs, types, offsets, lengths, counts, ids) => {
+        let start = 0;
+        for (let i = 0; i < expressIDs.length; start += counts[i++]) {
           const type = types[i];
           if (type === FILE_DESCRIPTION || type === FILE_NAME || type === FILE_SCHEMA) {
             header = concat(header, part.subarray(offsets[i], offsets[i] + lengths[i]));
             headerRanges.push({ offset: offset + offsets[i], length: lengths[i] });
-          } else if (expressIDs[i] !== 0) lines.push(expressIDs[i], type, offset + offsets[i], lengths[i]);
+          } else if (expressIDs[i] !== 0) {
+            references?.set(lines.count, ids.subarray(start, start + counts[i]));
+            lines.push(expressIDs[i], type, offset + offsets[i], lengths[i]);
+          }
         }
       });
       if (used === -2) throw new Error(`Express IDs over ${0xffffffff} are not supported`);
@@ -147,7 +218,8 @@ export class LineIndex {
       part = part.slice(used);
       size = Math.max(partSize, part.byteLength);
     }
-    return new LineIndex(source, offset + part.byteLength, sortLines(lines), header, headerRanges);
+    const result = sortLines(lines, references);
+    return new LineIndex(source, offset + part.byteLength, result.lines, header, headerRanges, result.references);
   }
 
   /**
@@ -168,10 +240,12 @@ export class LineIndex {
     if (bytes.byteLength < PRELUDE_SIZE || SIGNATURE.some((byte, i) => bytes[i] !== byte)) {
       throw new Error("Not a line index, or one of another version");
     }
-    const [sourceSize, count, headerCount, keySize] = new Float64Array(bytes.buffer, 8, 4);
+    // the number of references is -1 if the index does not have them
+    const [sourceSize, count, headerCount, keySize, referenceCount] = new Float64Array(bytes.buffer, 8, 5);
     const offsetsStart = PRELUDE_SIZE + headerCount * 16;
     const idsStart = offsetsStart + count * 8;
-    const headerStart = idsStart + count * 12;
+    const startsStart = idsStart + count * 12;
+    const headerStart = startsStart + (referenceCount < 0 ? 0 : (count + 1 + referenceCount) * 4);
     if (!(headerStart <= bytes.byteLength)) throw new Error("Damaged line index");
     const ranges = new Float64Array(bytes.buffer, PRELUDE_SIZE, headerCount * 2);
     const headerRanges = Array.from({ length: headerCount }, (_, i) => ({
@@ -188,14 +262,21 @@ export class LineIndex {
     lines.expressIDs = new Uint32Array(bytes.buffer, idsStart, count);
     lines.types = new Uint32Array(bytes.buffer, idsStart + count * 4, count);
     lines.lengths = new Uint32Array(bytes.buffer, idsStart + count * 8, count);
-    const index = new LineIndex(source, sourceSize, lines, bytes.subarray(headerStart, keyStart), headerRanges);
+    let references: LineReferences | undefined;
+    if (referenceCount >= 0) {
+      references = new LineReferences(0, 0);
+      references.starts = new Uint32Array(bytes.buffer, startsStart, count + 1);
+      references.ids = new Uint32Array(bytes.buffer, startsStart + (count + 1) * 4, referenceCount);
+    }
+    const header = bytes.subarray(headerStart, keyStart);
+    const index = new LineIndex(source, sourceSize, lines, header, headerRanges, references);
     await index.checkSource(source);
     return index;
   }
 
   /**
    * Gets the index as bytes, to store it or to send it to a worker, and create it again with `load`.
-   * Takes 20 bytes per line. Does not include the source.
+   * Takes 20 bytes per line, without references. Does not include the source.
    * @param key tells versions of the source apart, for example its modification date, ETag or hash. `load` fails
    * if it is given another one.
    */
@@ -203,13 +284,22 @@ export class LineIndex {
     const keyBytes = new TextEncoder().encode(key);
     const { count, offsets, expressIDs, types, lengths } = this.lines;
     const ranges = this.headerRanges.flatMap(({ offset, length }) => [offset, length]);
+    const { references } = this;
     const columns = [
       SIGNATURE,
-      new Float64Array([this.sourceSize, count, this.headerRanges.length, keyBytes.byteLength, ...ranges]),
+      new Float64Array([
+        this.sourceSize,
+        count,
+        this.headerRanges.length,
+        keyBytes.byteLength,
+        references ? references.ids.length : -1,
+        ...ranges,
+      ]),
       offsets,
       expressIDs,
       types,
       lengths,
+      ...(references ? [references.starts, references.ids] : []),
       this.header,
       keyBytes,
     ];
@@ -241,6 +331,22 @@ export class LineIndex {
   getLineType(expressID: number): number {
     const i = this.find(expressID);
     return i === -1 ? 0 : this.lines.types[i];
+  }
+
+  /** Whether the index has the references of the lines */
+  get hasReferences(): boolean {
+    return this.references !== undefined;
+  }
+
+  /**
+   * Express IDs that a line refers to, in the order they have in the line. One that it refers to twice is there twice,
+   * and the file may not have a line for each. Empty if the file has no such line. A view into the index: do not modify it.
+   * @throws if the index was created without the `references` option
+   */
+  getReferences(expressID: number): Uint32Array {
+    if (!this.references) throw new Error("The line index has no references: create it with { references: true }");
+    const i = this.find(expressID);
+    return i === -1 ? new Uint32Array(0) : this.references.get(i);
   }
 
   /** Express IDs of the lines of a type, ascending. Does not include subtypes. */

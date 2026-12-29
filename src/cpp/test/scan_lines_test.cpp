@@ -20,22 +20,23 @@ struct ScannedLine
     uint32_t expressID;
     std::string label;
     std::string text;
+    std::vector<uint32_t> references = {};
     bool operator==(const ScannedLine &) const = default;
 };
 
 webifc::parsing::LineScan Scan(const std::string &content, size_t chunkSize, std::vector<ScannedLine> &lines)
 {
     return webifc::parsing::IfcTokenStream::ScanLines(content, chunkSize,
-        [&](uint32_t expressID, std::string_view label, size_t offset, size_t length)
+        [&](uint32_t expressID, std::string_view label, size_t offset, size_t length, const std::vector<uint32_t> &references)
         {
-            lines.push_back({expressID, std::string(label), content.substr(offset, length)});
+            lines.push_back({expressID, std::string(label), content.substr(offset, length), references});
         });
 }
 
-const std::string source = "DATA;\n/* ; */ #1 = IFCWALL('a;''b',\n #2);#2=IFCSLAB(\"0F\",.T.) ;\nENDSEC;";
+const std::string source = "DATA;\n/* ; */ #1 = IFCWALL('a;''b',\n #2,(#3,IFCX(#2),'#4'));#2=IFCSLAB(\"0F\",.T.) ;\nENDSEC;";
 const std::vector<ScannedLine> sourceLines = {
     {0, "DATA", "DATA;"},
-    {1, "IFCWALL", "#1 = IFCWALL('a;''b',\n #2);"},
+    {1, "IFCWALL", "#1 = IFCWALL('a;''b',\n #2,(#3,IFCX(#2),'#4'));", {2, 3, 2}},
     {2, "IFCSLAB", "#2=IFCSLAB(\"0F\",.T.) ;"},
     {0, "ENDSEC", "ENDSEC;"}};
 
@@ -80,6 +81,14 @@ TEST(ScanLinesTellsUnterminatedFromMalformed)
     }
     std::vector<ScannedLine> lines;
     ASSERT(Scan("#1=IFCSLAB(\"0G\");#2=IFCWALL($);", 16, lines).malformed);
+}
+
+// "#5;" gives its ID to the next line that has a type
+TEST(ScanLinesLeavesOutWhatPrecedesTheType)
+{
+    std::vector<ScannedLine> lines;
+    Scan("#5;#6=IFCWALL(#7);", 16, lines);
+    ASSERT(lines.size() == 1 && lines[0].expressID == 5 && lines[0].references == std::vector<uint32_t>{7});
 }
 
 TEST(ScanLinesReportsAnIdOver32Bits)
