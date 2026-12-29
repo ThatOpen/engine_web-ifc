@@ -42,6 +42,10 @@ import { Properties } from "./helpers/properties";
 export { Properties };
 import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
+import { LineIndex } from "./helpers/line-index";
+export { LineIndex };
+import type { LineSource } from "./helpers/line-reader";
+export type { LineRange, LineSource } from "./helpers/line-reader";
 
 // geokernel (bundled): exact B-rep boolean engine, used by default as the RESERVE of web-ifc's own booleans
 // (see SetBooleanFallback and docs/boolean-fallback.md). UMD file: under the bundler it takes the CommonJS branch.
@@ -704,6 +708,28 @@ export class IfcAPI {
     }
     Log.debug("Parsing Model using " + schemaName + " Schema");
     return result;
+  }
+
+  /**
+   * Finds where each line of an IFC file is, without opening a model: the file is read once, in
+   * parts, and not kept in memory. Lines are then read from the source when asked for.
+   * @param source a Blob or File, or a function of signature (offset:number, size: number) => Uint8Array | Promise<Uint8Array>
+   * that will retrieve the IFC data. It is kept by the index, and its content must not change: a Blob of a file that
+   * changed can no longer be read, but a function has to see to that itself. In Node, fs.openAsBlob opens a file as a Blob.
+   * @returns index of the lines in the file
+   * @throws if the file is malformed, where OpenModel would return -1
+   * @example
+   * // A stream has to be stored first, as lines are read from any place in the file.
+   * // In a browser: Chrome keeps a large blob on disk, not in memory
+   * const file = await (await fetch(url)).blob();
+   * // In Node: a blob made from a stream is held in memory, so write it to a file instead
+   * await fs.promises.writeFile(path, stream);
+   * const file = await fs.openAsBlob(path);
+   *
+   * const index = await api.CreateLineIndex(file);
+   */
+  CreateLineIndex(source: LineSource): Promise<LineIndex> {
+    return LineIndex.create(source, this.wasmModule);
   }
 
   /**

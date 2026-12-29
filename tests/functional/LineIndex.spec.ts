@@ -1,0 +1,186 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { IFCSLAB, IFCWALL, IfcAPI, LineIndex, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
+
+const header = "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('IFC4'));ENDSEC;DATA;";
+const footer = "ENDSEC;END-ISO-10303-21;";
+const file = (...lines: string[]) => new TextEncoder().encode(header + lines.join("\n") + footer);
+const text = (bytes?: Uint8Array) => bytes && Buffer.from(bytes).toString();
+
+/** serves at most `size` bytes per read, as a callback is allowed to */
+const callback = (bytes: Uint8Array, size = Infinity): ModelLoadCallback =>
+	(offset, length) => bytes.subarray(offset, offset + Math.min(length, size));
+
+let ifcApi: IfcAPI;
+
+beforeAll(async () => {
+	ifcApi = new IfcAPI();
+	await ifcApi.Init();
+	ifcApi.SetLogLevel(LogLevel.LOG_LEVEL_OFF);
+});
+
+/** The loader decides what is a line: the index has to find the same IDs and types. */
+function expectSameAsLoader(index: LineIndex, bytes: Uint8Array) {
+	const modelID = ifcApi.OpenModel(bytes);
+	expect(modelID).toBeGreaterThanOrEqual(0);
+	const lines = Array.from(ifcApi.GetAllLines(modelID)).sort((a, b) => a - b);
+	expect(Array.from(index.getAllLines())).toEqual(lines);
+	expect(index.getMaxExpressID()).toBe(ifcApi.GetMaxExpressID(modelID));
+	expect(lines.filter((id) => index.getLineType(id) !== ifcApi.GetLineType(modelID, id))).toEqual([]);
+	ifcApi.CloseModel(modelID);
+}
+
+describe('LineIndex', () => {
+	const lines: [string, string[]][] = [
+		["plain lines", ["#1=IFCWALL($);", "#22=IFCSLAB(1.5);"]],
+		["blanks around the id and the equals sign", ["#1 = IFCWALL($);", "#2\t=\r\n\tIFCSLAB($);"]],
+		["lines over several physical lines", ["#1=IFCWALL('a',\n 'b');", "#2=IFCSLAB($);"]],
+		["delimiters in strings", ["#1=IFCWALL('a;b/*c*/#9=IFCSLAB();');", "#2=IFCSLAB($);"]],
+		["delimiters in comments", ["/* ; #9=IFCSLAB($); ' */#1=IFCWALL(/* ; ' */$);", "#2=/**/IFCSLAB($);"]],
+		["a doubled quote", ["#1=IFCWALL('it''s;fine','''');", "#2=IFCSLAB('');"]],
+		["an escaped quote", ["#1=IFCWALL('a\\S\\';b');", "#2=IFCWALL('\\S\\'');", "#3=IFCWALL('\\S\\S\\';');", "#4=IFCSLAB('S\\');"]],
+		["multi-byte characters", ["#1=IFCWALL('café ☃');", "#2=IFCSLAB($);"]],
+		["a type name in lower case", ["#1=ifcwall($);", "#2=IfcSlab($);"]],
+		["an unknown type", ["#1=IFCNOTATYPE($);", "#2=IFCSLAB($);"]],
+		["IDs out of order", ["#9=IFCWALL($);", "#1=IFCSLAB($);", "#5=IFCWALL(#9);"]],
+		["a repeated ID", ["#3=IFCWALL('first');", "#1=IFCSLAB($);", "#3=IFCSLAB('last');"]],
+		["an ID over 32 bits", ["#1=IFCWALL($);", "#1000000000000=IFCSLAB($);"]],
+		["a comment closed by its opening star", ["/*/#1=IFCWALL($);", "#2=IFCSLAB($);"]],
+		["an ID without a type", ["#5;", "#6=IFCWALL($);", "#7=IFCSLAB($);"]],
+		["binary and enumeration values", ["#1=IFCWALL(\"0FF\",.T.,.ELEMENT.,-1.5E-3);", "#2=IFCSLAB($);"]],
+		["no lines", []],
+	];
+
+	test.each(lines)('finds the lines the loader finds: %s', async (_name, content) => {
+		const bytes = file(...content);
+		const index = await ifcApi.CreateLineIndex(callback(bytes));
+		expectSameAsLoader(index, bytes);
+
+		// the same, however the source is cut into parts and reads
+		const ranges = Array.from(index.getAllLines(), (id) => [index.getLineType(id), index.getLineRange(id)]);
+		for (const size of [1, 2, 3, 7, 64]) {
+			const chunked = await LineIndex.create(callback(bytes, 5), ifcApi.wasmModule, size);
+			expect(Array.from(chunked.getAllLines(), (id) => [chunked.getLineType(id), chunked.getLineRange(id)])).toEqual(ranges);
+		}
+	});
+
+	test('reads lines back from the source', async () => {
+		const lines = ["#1=IFCWALL('café');", "#7=IFCSLAB(/* ; */$,\n#1);"];
+		const bytes = file(lines[0], "/* between */ " + lines[1]);
+		for (const size of [Infinity, 5]) {
+			const index = await ifcApi.CreateLineIndex(callback(bytes, size));
+			expect(text(await index.readLine(1))).toBe(lines[0]);
+			expect(text(await index.readLine(7))).toBe(lines[1]);
+			expect(text(index.header)).toBe("FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('IFC4'));");
+		}
+	});
+
+	test('reads the last line that has a repeated ID', async () => {
+		const index = await ifcApi.CreateLineIndex(callback(file("#3=IFCWALL('first');", "#3=IFCSLAB('last');")));
+		expect(text(await index.readLine(3))).toBe("#3=IFCSLAB('last');");
+		expect(index.getLineIDsWithType(IFCWALL)).toEqual([]);
+		expect(index.getLineIDsWithType(IFCSLAB)).toEqual([3]);
+	});
+
+	test('reports IDs the file does not have', async () => {
+		const index = await ifcApi.CreateLineIndex(callback(file("#1=IFCWALL($);", "#9=IFCWALL($);")));
+		for (const id of [0, 5, 10]) {
+			expect(index.getLineType(id)).toBe(0);
+			expect(index.getLineRange(id)).toBeUndefined();
+			expect(await index.readLine(id)).toBeUndefined();
+		}
+	});
+
+	test('skips a byte order mark', async () => {
+		const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), file("#1=IFCWALL($);")]);
+		expect(text(await (await ifcApi.CreateLineIndex(callback(bytes))).readLine(1))).toBe("#1=IFCWALL($);");
+	});
+
+	test.each(["#2=IFCSLAB('unfinished", "/* unfinished"])('rejects what the loader rejects: %s', async (tail) => {
+		const bytes = new TextEncoder().encode(header + "#1=IFCWALL($);" + tail);
+		expect(ifcApi.OpenModel(bytes)).toBe(-1);
+		await expect(ifcApi.CreateLineIndex(callback(bytes))).rejects.toThrow("Malformed");
+		await expect(LineIndex.create(callback(bytes), ifcApi.wasmModule, 16)).rejects.toThrow("Malformed");
+	});
+
+	test('ignores a last line without a semicolon, as the loader does', async () => {
+		const bytes = new TextEncoder().encode(header + "#1=IFCWALL($);#2=IFCSLAB($)");
+		expectSameAsLoader(await ifcApi.CreateLineIndex(callback(bytes)), bytes);
+	});
+
+	test.each(["C20-Institute-Var-2.ifc", "dental_clinic.ifc", "ISSUE_034_HouseZ.ifc"])('matches the loader on %s', async (name) => {
+		const bytes = fs.readFileSync(path.join(__dirname, '../ifcfiles/public', name));
+		const index = await ifcApi.CreateLineIndex(callback(bytes));
+		expectSameAsLoader(index, bytes);
+
+		const wrong: number[] = [];
+		for (const id of index.getAllLines()) {
+			const line = text(await index.readLine(id))!;
+			if (!line.startsWith("#" + id) || !line.endsWith(";")) wrong.push(id);
+		}
+		expect(wrong).toEqual([]);
+	});
+});
+
+describe('LineSource', () => {
+	const lines = ["#1=IFCWALL('a');", "#2=IFCSLAB('" + "b".repeat(200000) + "');", "#3=IFCWALL('c');"];
+
+	test('can be a Blob, a file, or a function with or without a promise', async () => {
+		const bytes = file(...lines);
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'web-ifc-'));
+		const name = path.join(directory, 'lines.ifc');
+		fs.writeFileSync(name, bytes);
+		try {
+			for (const source of [new Blob([bytes]), await fs.openAsBlob(name), callback(bytes), callback(bytes, 1000), async (offset: number, size: number) => callback(bytes)(offset, size)]) {
+				const index = await ifcApi.CreateLineIndex(source);
+				expect(Array.from(index.getAllLines())).toEqual([1, 2, 3]);
+				expect(text(await index.readLine(2))).toBe(lines[1]); // over several pages
+				expect(text(await index.readLines([3, 9, 1, 3]))).toBe(lines[2] + lines[0] + lines[2]);
+				expect(text(await index.readLines([]))).toBe("");
+			}
+		} finally {
+			fs.rmSync(directory, { recursive: true });
+		}
+	});
+
+	test('is read once for lines that are close to each other', async () => {
+		const bytes = file("#1=IFCWALL('a');", "#2=IFCSLAB('b');");
+		let reads = 0;
+		const index = await ifcApi.CreateLineIndex((offset, size) => { reads++; return callback(bytes)(offset, size); });
+		reads = 0;
+		await Promise.all([index.readLine(1), index.readLine(2)]);
+		await index.readLine(1);
+		expect(reads).toBe(2); // the page, and the empty read that ends it
+	});
+
+	test('reads a limited number of parts at the same time', async () => {
+		const lines = Array.from({ length: 200 }, (_, i) => `#${i + 1}=IFCWALL('${i}');`);
+		const bytes = file(...lines.map((line) => line + " ".repeat(70000))); // each in another part
+		let reads = 0;
+		let most = 0;
+		const index = await ifcApi.CreateLineIndex(async (offset, size) => {
+			most = Math.max(most, ++reads);
+			await new Promise((resolve) => setImmediate(resolve));
+			reads--;
+			return callback(bytes)(offset, size);
+		});
+		const ids = Array.from(index.getAllLines()).reverse();
+		expect(text(await index.readLines(ids))).toBe([...lines].reverse().join(""));
+		expect(most).toBeLessThanOrEqual(64);
+		expect(most).toBeGreaterThan(1);
+	});
+
+	test('can fail and be read again', async () => {
+		const bytes = file("#1=IFCWALL('a');");
+		let fail = false;
+		const index = await ifcApi.CreateLineIndex(async (offset, size) => {
+			if (fail) throw new Error("offline");
+			return callback(bytes)(offset, size);
+		});
+		fail = true;
+		await expect(index.readLine(1)).rejects.toThrow("offline");
+		fail = false;
+		expect(text(await index.readLine(1))).toBe("#1=IFCWALL('a');");
+	});
+});
