@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { IFCSLAB, IFCWALL, IfcAPI, LineSource, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
-import { LineIndex } from '../../src/ts/helpers/line-index';
+import { FileIndex } from '../../src/ts/helpers/file-index';
 
 const header = "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('IFC4'));ENDSEC;DATA;";
 const footer = "ENDSEC;END-ISO-10303-21;";
@@ -15,7 +15,7 @@ const callback = (bytes: Uint8Array, size = Infinity): ModelLoadCallback =>
 
 let ifcApi: IfcAPI;
 const createIndex = (source: LineSource, options: { references?: boolean; key?: string; partSize?: number } = {}) =>
-	LineIndex.create(source, ifcApi.wasmModule, options);
+	FileIndex.create(source, ifcApi.wasmModule, options);
 
 beforeAll(async () => {
 	ifcApi = new IfcAPI();
@@ -24,7 +24,7 @@ beforeAll(async () => {
 });
 
 /** The loader decides what is a line: the index has to find the same IDs and types. */
-function expectSameAsLoader(index: LineIndex, bytes: Uint8Array) {
+function expectSameAsLoader(index: FileIndex, bytes: Uint8Array) {
 	const modelID = ifcApi.OpenModel(bytes);
 	expect(modelID).toBeGreaterThanOrEqual(0);
 	const lines = Array.from(ifcApi.GetAllLines(modelID)).sort((a, b) => a - b);
@@ -34,7 +34,7 @@ function expectSameAsLoader(index: LineIndex, bytes: Uint8Array) {
 	ifcApi.CloseModel(modelID);
 }
 
-describe('LineIndex', () => {
+describe('FileIndex', () => {
 	const lines: [string, string[]][] = [
 		["plain lines", ["#1=IFCWALL($);", "#22=IFCSLAB(1.5);"]],
 		["blanks around the id and the equals sign", ["#1 = IFCWALL($);", "#2\t=\r\n\tIFCSLAB($);"]],
@@ -133,7 +133,7 @@ describe('LineIndex', () => {
 });
 
 describe('references', () => {
-	const references = (index: LineIndex) => Object.fromEntries(Array.from(index.getAllLines(), (id) => [id, Array.from(index.getReferences(id))]));
+	const references = (index: FileIndex) => Object.fromEntries(Array.from(index.getAllLines(), (id) => [id, Array.from(index.getReferences(id))]));
 	const lines = ["#9=IFCWALL(#1,'#7',(#5,IFCLABEL('#8')),#1);", "/* #6 */#1=IFCSLAB($);", "#3=IFCWALL(#9);", "#5=IFCSLAB((((#99,#1),(#5))));", "#3=IFCWALL(#5,#9);"];
 	const expected = { 1: [], 3: [5, 9], 5: [99, 1, 5], 9: [1, 5, 1] };
 
@@ -149,17 +149,17 @@ describe('references', () => {
 
 	test('are saved and loaded', async () => {
 		const source = callback(file(...lines));
-		const data = (await createIndex(source, { references: true, key: "key" })).save();
-		const loaded = await LineIndex.load(source, data, { key: "key" });
+		const data = (await createIndex(source, { references: true, key: "key" })).export();
+		const loaded = await FileIndex.load(source, data, { key: "key" });
 		expect(references(loaded)).toEqual(expected);
-		expect(Buffer.compare(loaded.save(), data)).toBe(0);
-		await expect(LineIndex.load(source, data.subarray(0, -4), { key: "key" })).rejects.toThrow("Damaged");
+		expect(Buffer.compare(loaded.export(), data)).toBe(0);
+		await expect(FileIndex.load(source, data.subarray(0, -4), { key: "key" })).rejects.toThrow("Damaged");
 	});
 
 	test('are only there if asked for', async () => {
 		const source = callback(file(...lines));
 		const index = await createIndex(source);
-		for (const each of [index, await LineIndex.load(source, index.save())]) {
+		for (const each of [index, await FileIndex.load(source, index.export())]) {
 			expect(each.hasReferences).toBe(false);
 			expect(() => each.getReferences(1)).toThrow("references: true");
 		}
@@ -238,29 +238,29 @@ describe('LineSource', () => {
 	});
 });
 
-describe('save and load', () => {
+describe('export and load', () => {
 	const lines = ["#9=IFCWALL('a');", "#1=IFCSLAB('b');", "#5=IFCWALL(#9);"];
 	const bytes = file(...lines);
-	const save = async (source: Uint8Array) => (await createIndex(callback(source))).save();
-	const contents = (index: LineIndex) =>
+	const exportIndex = async (source: Uint8Array) => (await createIndex(callback(source))).export();
+	const contents = (index: FileIndex) =>
 		Array.from(index.getAllLines(), (id) => [id, index.getLineType(id), index.getLineRange(id)]);
 
 	test.each(["C20-Institute-Var-2.ifc", "dental_clinic.ifc"])('gives the same index back for %s', async (name) => {
 		const source = new Blob([fs.readFileSync(path.join(__dirname, '../ifcfiles/public', name))]);
 		const index = await createIndex(source);
-		const data = index.save();
-		const loaded = await LineIndex.load(source, data);
+		const data = index.export();
+		const loaded = await FileIndex.load(source, data);
 		expect(contents(loaded)).toEqual(contents(index));
 		expect(loaded.header).toEqual(index.header);
-		expect(Buffer.compare(loaded.save(), data)).toBe(0);
+		expect(Buffer.compare(loaded.export(), data)).toBe(0);
 	});
 
 	test('reads lines, whatever the alignment of the data, which is copied', async () => {
-		const data = await save(bytes);
+		const data = await exportIndex(bytes);
 		for (const shift of [0, 1, 4]) {
 			const shifted = Buffer.alloc(data.length + shift);
 			shifted.set(data, shift);
-			const index = await LineIndex.load(callback(bytes, 5), shifted.subarray(shift));
+			const index = await FileIndex.load(callback(bytes, 5), shifted.subarray(shift));
 			shifted.fill(0);
 			expect(text(await index.readLines([9, 1, 5]))).toBe(lines.join(""));
 			expect(Array.from(index.getLineIDsInFileOrder(IFCWALL))).toEqual([9, 5]);
@@ -270,13 +270,13 @@ describe('save and load', () => {
 
 	test('works without lines or a header', async () => {
 		for (const source of [file(), new Uint8Array(0)]) {
-			expect((await LineIndex.load(callback(source), await save(source))).size).toBe(0);
+			expect((await FileIndex.load(callback(source), await exportIndex(source))).size).toBe(0);
 		}
 	});
 
 	test('keeps offsets over 32 bits', async () => {
 		const gap = 5 * 2 ** 32;
-		const data = await save(bytes);
+		const data = await exportIndex(bytes);
 		const view = new DataView(data.buffer);
 		view.setFloat64(8, view.getFloat64(8, true) + gap, true);
 		const offsets = 48 + 3 * 16;
@@ -284,17 +284,17 @@ describe('save and load', () => {
 		// the header where it was, and the lines after the gap
 		const source: ModelLoadCallback = (offset, size) =>
 			offset < bytes.length ? callback(bytes)(offset, size) : callback(bytes)(Math.max(offset - gap, 0), size);
-		const index = await LineIndex.load(source, data);
+		const index = await FileIndex.load(source, data);
 		expect(index.getLineRange(9)!.offset).toBeGreaterThan(gap);
-		expect((await LineIndex.load(source, index.save())).getLineRange(9)).toEqual(index.getLineRange(9));
+		expect((await FileIndex.load(source, index.export())).getLineRange(9)).toEqual(index.getLineRange(9));
 	});
 
 	test('rejects a source that is not the one that was indexed', async () => {
-		const data = await save(bytes);
+		const data = await exportIndex(bytes);
 		const stamped = Buffer.from(Buffer.from(bytes).toString().replace("2;1", "2;2"));
 		for (const other of [file(...lines, "#6=IFCWALL($);"), file(lines[0]), new Uint8Array(0), stamped]) {
-			await expect(LineIndex.load(callback(other), data)).rejects.toThrow("not the file that was indexed");
-			await expect(LineIndex.load(new Blob([other]), data)).rejects.toThrow("not the file that was indexed");
+			await expect(FileIndex.load(callback(other), data)).rejects.toThrow("not the file that was indexed");
+			await expect(FileIndex.load(new Blob([other]), data)).rejects.toThrow("not the file that was indexed");
 		}
 	});
 
@@ -303,28 +303,28 @@ describe('save and load', () => {
 		for (const key of ["", '"é☃-1"']) {
 			const index = await createIndex(source, { key });
 			for (const given of [undefined, key]) {
-				const loaded = await LineIndex.load(source, index.save(), { key: given });
+				const loaded = await FileIndex.load(source, index.export(), { key: given });
 				expect(loaded.key).toBe(key);
 				expect(text(await loaded.readLine(1))).toBe(lines[1]);
 				expect(loaded.header).toEqual(index.header);
 			}
-			await expect(LineIndex.load(source, index.save(), { key: key + "2" })).rejects.toThrow("not the file that was indexed");
+			await expect(FileIndex.load(source, index.export(), { key: key + "2" })).rejects.toThrow("not the file that was indexed");
 		}
-		const data = await save(bytes);
-		expect((await LineIndex.load(source, data)).key).toBeUndefined();
-		for (const key of ["", "1"]) await expect(LineIndex.load(source, data, { key })).rejects.toThrow("no key to check");
+		const data = await exportIndex(bytes);
+		expect((await FileIndex.load(source, data)).key).toBeUndefined();
+		for (const key of ["", "1"]) await expect(FileIndex.load(source, data, { key })).rejects.toThrow("no key to check");
 	});
 
 	test('rejects data that is not an index', async () => {
-		const data = await save(bytes);
+		const data = await exportIndex(bytes);
 		const otherVersion = data.slice();
 		otherVersion[7]++;
 		for (const wrong of [new Uint8Array(0), bytes, data.subarray(0, 6)]) {
-			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("Not a line index");
+			await expect(FileIndex.load(callback(bytes), wrong)).rejects.toThrow("Not a file index");
 		}
-		await expect(LineIndex.load(callback(bytes), otherVersion)).rejects.toThrow("format version 2, but this version of web-ifc reads version 1");
+		await expect(FileIndex.load(callback(bytes), otherVersion)).rejects.toThrow("format version 2, but this version of web-ifc reads version 1");
 		for (const wrong of [data.subarray(0, 7), data.subarray(0, 8), data.subarray(0, 48), data.subarray(0, -1), Buffer.concat([data, Buffer.alloc(1)])]) {
-			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("Damaged");
+			await expect(FileIndex.load(callback(bytes), wrong)).rejects.toThrow("Damaged");
 		}
 	});
 });

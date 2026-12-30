@@ -42,8 +42,8 @@ import { Properties } from "./helpers/properties";
 export { Properties };
 import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
-import { LineIndex } from "./helpers/line-index";
-export type { LineSet } from "./helpers/line-index";
+import { FileIndex } from "./helpers/file-index";
+export type { LineSet } from "./helpers/file-index";
 import { IncrementalReader, type IncrementalReaderOptions, toLineObject } from "./helpers/incremental-reader";
 export type { IncrementalReader, IncrementalReaderOptions };
 import type { LineSource } from "./helpers/line-reader";
@@ -746,8 +746,8 @@ export class IfcAPI {
     const { index: from, key, ALLOW_INCOMPATIBLE_SCHEMA_ALIASES } = options;
     // not instanceof, which fails for an array of another realm
     const index = ArrayBuffer.isView(from)
-      ? await LineIndex.load(source, from, { key })
-      : await LineIndex.create(source, this.wasmModule, { references: from?.references, key });
+      ? await FileIndex.load(source, from, { key })
+      : await FileIndex.create(source, this.wasmModule, { references: from?.references, key });
     const header = this.wasmModule.ParseHeaderLine(index.header, FILE_SCHEMA);
     const schemaName = header?.arguments?.[0]?.[0]?.value;
     if (typeof schemaName !== "string") throw new Error("Missing or invalid FILE_SCHEMA header");

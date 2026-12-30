@@ -181,7 +181,7 @@ describe('IncrementalReader', () => {
 			await expect(createReader(bytes, { index, key: "b" })).rejects.toThrow("not the file that was indexed");
 			expect((await createReader(bytes, { index, key: "a" })).size).toBe(7);
 			expect((await createReader(bytes, { index })).size).toBe(7);
-			await expect(createReader(bytes, { index: new Uint8Array(0) })).rejects.toThrow("Not a line index");
+			await expect(createReader(bytes, { index: new Uint8Array(0) })).rejects.toThrow("Not a file index");
 		});
 	});
 

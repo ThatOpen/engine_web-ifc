@@ -4,7 +4,7 @@
 
 import { FromRawLineData, InheritanceDef, InversePropertyDef } from "../ifc-schema";
 import type { RawLineData } from "../web-ifc-api";
-import { type LineIndex, LineSet } from "./line-index";
+import { type FileIndex, LineSet } from "./file-index";
 
 const REF = 5;
 /** What the schema gives for a type code it does not know */
@@ -82,7 +82,7 @@ interface LineParser {
 export class IncrementalReader {
   /** Name of the schema of the file, as in its header */
   readonly schemaName: string;
-  private readonly index: LineIndex;
+  private readonly index: FileIndex;
   private readonly schema: number;
   private readonly parser: LineParser;
   private readonly typeNames = new Map<number, string>();
@@ -90,7 +90,7 @@ export class IncrementalReader {
 
   /** @ignore */
   constructor(
-    index: LineIndex,
+    index: FileIndex,
     { schemaName, schema, parser }: { schemaName: string; schema: number; parser: LineParser }
   ) {
     this.index = index;
@@ -104,7 +104,7 @@ export class IncrementalReader {
    * `IncrementalReaderOptions.index`. Does not include the file.
    */
   exportIndex(): Uint8Array {
-    return this.index.save();
+    return this.index.export();
   }
 
   /** The key that the index was created with, if any, and whether it has what each line refers to */
