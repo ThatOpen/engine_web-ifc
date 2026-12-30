@@ -7,9 +7,14 @@ import { type LineRange, type LineSource, PagedReader, readSource } from "./line
 
 const PART_SIZE = 4 * 1024 * 1024;
 
-/** Starts what `save` returns: "IFCLIDX" and the version of the format, to increase when it changes */
-const SIGNATURE = new Uint8Array([0x49, 0x46, 0x43, 0x4c, 0x49, 0x44, 0x58, 2]);
-/** The signature, and the numbers that say how long the parts after them are */
+/** Starts what `save` returns: "IFCLIDX" */
+const SIGNATURE = new Uint8Array([0x49, 0x46, 0x43, 0x4c, 0x49, 0x44, 0x58]);
+/**
+ * Follows the signature, in one byte. Increase it when the format changes, and when a fix of the parser changes what an
+ * index has, so that old ones are refused.
+ */
+const FORMAT_VERSION = 1;
+/** The signature, the version, and the numbers that say how long the parts after them are */
 const PRELUDE_SIZE = 48;
 
 const OTHER_SOURCE = "The source is not the file that was indexed";
@@ -205,6 +210,8 @@ export class LineSet implements Iterable<number> {
 export interface LineIndexOptions {
   /** Keep what each line refers to, for `LineIndex.getReferences`. Takes 4 bytes per line and 4 per reference. */
   references?: boolean;
+  /** Tells versions of the source apart, for example its modification date, ETag or hash. Kept in the index. */
+  key?: string;
 }
 
 /**
@@ -215,6 +222,8 @@ export class LineIndex {
   /** The header lines of the file: FILE_DESCRIPTION, FILE_NAME and FILE_SCHEMA, one after the other */
   readonly header: Uint8Array;
   private readonly headerRanges: LineRange[];
+  /** The key that the index was created with, if any */
+  readonly key?: string;
   /** bytes in the source */
   private readonly sourceSize: number;
   private readonly lines: LineColumns;
@@ -227,8 +236,10 @@ export class LineIndex {
     lines: LineColumns,
     header: Uint8Array,
     headerRanges: LineRange[],
+    key: string | undefined,
     references?: LineReferences
   ) {
+    this.key = key;
     this.header = header;
     this.headerRanges = headerRanges;
     this.sourceSize = sourceSize;
@@ -277,7 +288,7 @@ export class LineIndex {
       size = Math.max(partSize, part.byteLength);
     }
     const result = sortLines(lines, references);
-    return new LineIndex(source, offset + part.byteLength, result.lines, header, headerRanges, result.references);
+    return new LineIndex(source, offset + part.byteLength, result.lines, header, headerRanges, options.key, result.references);
   }
 
   /**
@@ -288,17 +299,22 @@ export class LineIndex {
    * had when it was indexed. This does not find every change: use a key for a source that may be edited in place.
    * @param source the file that was indexed, see `IfcAPI.CreateLineIndex`
    * @param data what `save` returned. It is copied.
-   * @param key has to be the key that was given to `save`, if any
-   * @throws if the data is damaged or of another version, or if the source is not the file that was indexed.
+   * @param key has to be the key that the index was created with. Not checked if left out.
+   * @throws if the data is damaged or in the format of another version, or if the source is not the file that was indexed.
    * Use `IfcAPI.CreateLineIndex` then.
    */
-  static async load(source: LineSource, data: Uint8Array, key = ""): Promise<LineIndex> {
+  static async load(source: LineSource, data: Uint8Array, key?: string): Promise<LineIndex> {
     // a copy is aligned, as the columns have to be
     const bytes = new Uint8Array(data);
-    if (bytes.byteLength < PRELUDE_SIZE || SIGNATURE.some((byte, i) => bytes[i] !== byte)) {
-      throw new Error("Not a line index, or one of another version");
+    if (SIGNATURE.some((byte, i) => bytes[i] !== byte)) throw new Error("Not a line index");
+    const version = bytes[SIGNATURE.length];
+    if (version !== undefined && version !== FORMAT_VERSION) {
+      throw new Error(
+        `The line index has format version ${version}, but this version of web-ifc reads version ${FORMAT_VERSION}`
+      );
     }
-    // the number of references is -1 if the index does not have them
+    if (bytes.byteLength < PRELUDE_SIZE) throw new Error("Damaged line index");
+    // the size of the key and the number of references are -1 if the index does not have them
     const [sourceSize, count, headerCount, keySize, referenceCount] = new Float64Array(bytes.buffer, 8, 5);
     const offsetsStart = PRELUDE_SIZE + headerCount * 16;
     const idsStart = offsetsStart + count * 8;
@@ -311,8 +327,11 @@ export class LineIndex {
       length: ranges[2 * i + 1],
     }));
     const keyStart = headerRanges.reduce((position, { length }) => position + length, headerStart);
-    if (keyStart + keySize !== bytes.byteLength) throw new Error("Damaged line index");
-    if (new TextDecoder().decode(bytes.subarray(keyStart)) !== key) throw new Error(OTHER_SOURCE);
+    if (keyStart + Math.max(keySize, 0) !== bytes.byteLength) throw new Error("Damaged line index");
+    const savedKey = keySize < 0 ? undefined : new TextDecoder().decode(bytes.subarray(keyStart));
+    if (key !== undefined && key !== savedKey) {
+      throw new Error(savedKey === undefined ? "The line index has no key to check" : OTHER_SOURCE);
+    }
 
     const lines = new LineColumns(0);
     lines.count = count;
@@ -327,7 +346,7 @@ export class LineIndex {
       references.ids = new Uint32Array(bytes.buffer, startsStart + (count + 1) * 4, referenceCount);
     }
     const header = bytes.subarray(headerStart, keyStart);
-    const index = new LineIndex(source, sourceSize, lines, header, headerRanges, references);
+    const index = new LineIndex(source, sourceSize, lines, header, headerRanges, savedKey, references);
     await index.checkSource(source);
     return index;
   }
@@ -335,21 +354,20 @@ export class LineIndex {
   /**
    * Gets the index as bytes, to store it or to send it to a worker, and create it again with `load`.
    * Takes 20 bytes per line, without references. Does not include the source.
-   * @param key tells versions of the source apart, for example its modification date, ETag or hash. `load` fails
-   * if it is given another one.
    */
-  save(key = ""): Uint8Array {
-    const keyBytes = new TextEncoder().encode(key);
+  save(): Uint8Array {
+    const keyBytes = new TextEncoder().encode(this.key);
     const { count, offsets, expressIDs, types, lengths } = this.lines;
     const ranges = this.headerRanges.flatMap(({ offset, length }) => [offset, length]);
     const { references } = this;
     const columns = [
       SIGNATURE,
+      new Uint8Array([FORMAT_VERSION]),
       new Float64Array([
         this.sourceSize,
         count,
         this.headerRanges.length,
-        keyBytes.byteLength,
+        this.key === undefined ? -1 : keyBytes.byteLength,
         references ? references.ids.length : -1,
         ...ranges,
       ]),

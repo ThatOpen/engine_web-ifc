@@ -146,10 +146,10 @@ describe('references', () => {
 
 	test('are saved and loaded', async () => {
 		const source = callback(file(...lines));
-		const data = (await ifcApi.CreateLineIndex(source, { references: true })).save("key");
+		const data = (await ifcApi.CreateLineIndex(source, { references: true, key: "key" })).save();
 		const loaded = await LineIndex.load(source, data, "key");
 		expect(references(loaded)).toEqual(expected);
-		expect(Buffer.compare(loaded.save("key"), data)).toBe(0);
+		expect(Buffer.compare(loaded.save(), data)).toBe(0);
 		await expect(LineIndex.load(source, data.subarray(0, -4), "key")).rejects.toThrow("Damaged");
 	});
 
@@ -298,25 +298,32 @@ describe('save and load', () => {
 		}
 	});
 
-	test('rejects a key that is not the one it was saved with', async () => {
-		const index = await ifcApi.CreateLineIndex(callback(bytes));
+	test('keeps the key, and only checks it if it is given', async () => {
+		const source = callback(bytes);
 		for (const key of ["", '"é☃-1"']) {
-			const loaded = await LineIndex.load(callback(bytes), index.save(key), key);
-			expect(text(await loaded.readLine(1))).toBe(lines[1]);
-			expect(loaded.header).toEqual(index.header);
-			await expect(LineIndex.load(callback(bytes), index.save(key), key + "2")).rejects.toThrow("not the file that was indexed");
+			const index = await ifcApi.CreateLineIndex(source, { key });
+			for (const given of [undefined, key]) {
+				const loaded = await LineIndex.load(source, index.save(), given);
+				expect(loaded.key).toBe(key);
+				expect(text(await loaded.readLine(1))).toBe(lines[1]);
+				expect(loaded.header).toEqual(index.header);
+			}
+			await expect(LineIndex.load(source, index.save(), key + "2")).rejects.toThrow("not the file that was indexed");
 		}
-		await expect(LineIndex.load(callback(bytes), index.save("1"))).rejects.toThrow("not the file that was indexed");
+		const data = await save(bytes);
+		expect((await LineIndex.load(source, data)).key).toBeUndefined();
+		for (const key of ["", "1"]) await expect(LineIndex.load(source, data, key)).rejects.toThrow("no key to check");
 	});
 
 	test('rejects data that is not an index', async () => {
 		const data = await save(bytes);
 		const otherVersion = data.slice();
 		otherVersion[7]++;
-		for (const wrong of [new Uint8Array(0), bytes, otherVersion]) {
-			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("another version");
+		for (const wrong of [new Uint8Array(0), bytes, data.subarray(0, 6)]) {
+			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("Not a line index");
 		}
-		for (const wrong of [data.subarray(0, 48), data.subarray(0, -1), Buffer.concat([data, Buffer.alloc(1)])]) {
+		await expect(LineIndex.load(callback(bytes), otherVersion)).rejects.toThrow("format version 2, but this version of web-ifc reads version 1");
+		for (const wrong of [data.subarray(0, 7), data.subarray(0, 8), data.subarray(0, 48), data.subarray(0, -1), Buffer.concat([data, Buffer.alloc(1)])]) {
 			await expect(LineIndex.load(callback(bytes), wrong)).rejects.toThrow("Damaged");
 		}
 	});

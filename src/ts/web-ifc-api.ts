@@ -719,7 +719,7 @@ export class IfcAPI {
    * @param source a Blob or File, or a function of signature (offset:number, size: number) => Uint8Array | Promise<Uint8Array>
    * that will retrieve the IFC data. It is kept by the index, and its content must not change: a Blob of a file that
    * changed can no longer be read, but a function has to see to that itself. In Node, fs.openAsBlob opens a file as a Blob.
-   * @param options whether to keep what each line refers to
+   * @param options whether to keep what each line refers to, and a key for the version of the file
    * @returns index of the lines in the file
    * @throws if the file is malformed, where OpenModel would return -1, or if it has an express ID over 4294967295,
    * which OpenModel takes for another one
