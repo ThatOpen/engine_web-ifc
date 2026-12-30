@@ -105,13 +105,13 @@ describe('LineResolver', () => {
 			"#4=IFCLOCALPLACEMENT(#4,#1);",
 		]));
 		const placement = await lines.getLine(1);
-		const location = await lines.getLine(placement.Location);
+		const location = await lines.getLine(placement.Location.value);
 		expect(location.Coordinates.map((c: any) => c.value)).toEqual([1, 2, 3]);
-		expect(await lines.getLine(placement.RefDirection)).toBeUndefined(); // the file has no #99
-		expect(await lines.getLines([placement.Location, 1, placement.RefDirection, { value: 4 }])).toEqual([location, placement, undefined, await lines.getLine(4)]);
+		expect(await lines.getLine(placement.RefDirection.value)).toBeUndefined(); // the file has no #99
+		expect(await lines.getLines([placement.Location.value, 1, placement.RefDirection.value])).toEqual([location, placement, undefined]);
 
 		// lines are not kept
-		expect(await lines.getLine(placement.Location)).not.toBe(location);
+		expect(await lines.getLine(placement.Location.value)).not.toBe(location);
 	});
 
 	test('keeps what refers to lines until it is cleared', async () => {

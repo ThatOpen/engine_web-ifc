@@ -19,11 +19,8 @@ export function toLineObject(schema: number, raw: RawLineData): any {
   return line;
 }
 
-/** Express ID of a line, or a `Handle` to it */
-export type LineReference = number | { value: number };
-
 /** Options for `LineResolver.readAll` */
-export interface ReadAllOptions {
+interface ReadAllOptions {
   /** Only lines of this type, not including subtypes */
   type?: number;
   /** Give `RawLineData`, which also works for types that are not in the schema of the file */
@@ -85,23 +82,23 @@ export class LineResolver {
 
   /**
    * Gets lines, as `IfcAPI.GetLine` does. They are not kept: to go through many lines, get some of them at a time.
-   * @param references express IDs, or references found in lines, such as `wall.ObjectPlacement`
+   * @param expressIDs express IDs. That of a reference found in a line is its value, such as `wall.ObjectPlacement.value`.
    * @param flatten replace the references in the lines by the lines they refer to, and so on in those. A line that
    * is referred to more than once is the same object each time, so that lines that refer to each other can be flattened.
    * All these lines are in memory together, which can be a large part of the file for a relation.
    * @param inverse add the inverse properties of the lines, such as `IsDecomposedBy`. The first use of a property
    * reads all the lines of the types it comes from, to find what they refer to. This is kept for the next use.
    * @param inversePropKey only add this inverse property
-   * @returns one element per reference, undefined where the file has no such line
+   * @returns one element per express ID, undefined where the file has no such line
    * @throws if the type of a line is not in the schema of the file
    */
   async getLines(
-    references: LineReference[],
+    expressIDs: number[],
     flatten = false,
     inverse = false,
     inversePropKey: string | null = null
   ): Promise<any[]> {
-    const raw = await this.getRawLinesData(references.map((ref) => (typeof ref === "number" ? ref : ref.value)));
+    const raw = await this.getRawLinesData(expressIDs);
     const lines = raw.map((line) => line && toLineObject(this.schema, line));
     if (flatten) await this.flatten(lines);
     if (inverse) for (const line of lines) if (line) await this.addInverse(line, flatten, inversePropKey);
@@ -110,19 +107,19 @@ export class LineResolver {
 
   /**
    * Gets a line, as `IfcAPI.GetLine` does, or undefined if the file has no such line
-   * @param reference see `getLines`
+   * @param expressID see `getLines`
    * @param flatten see `getLines`
    * @param inverse see `getLines`
    * @param inversePropKey see `getLines`
    * @throws if the type of the line is not in the schema of the file
    */
   async getLine(
-    reference: LineReference,
+    expressID: number,
     flatten = false,
     inverse = false,
     inversePropKey: string | null = null
   ): Promise<any> {
-    return (await this.getLines([reference], flatten, inverse, inversePropKey))[0];
+    return (await this.getLines([expressID], flatten, inverse, inversePropKey))[0];
   }
 
   /**

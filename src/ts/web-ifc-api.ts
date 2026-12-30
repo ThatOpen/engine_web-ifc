@@ -44,10 +44,10 @@ import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
 import { LineIndex, type LineIndexOptions, LineSet } from "./helpers/line-index";
 export { LineIndex, type LineIndexOptions, LineSet };
-import { type LineReference, LineResolver, type ReadAllOptions, toLineObject } from "./helpers/line-resolver";
-export { LineResolver, type LineReference, type ReadAllOptions };
+import { LineResolver, toLineObject } from "./helpers/line-resolver";
+export { LineResolver };
 import type { LineSource } from "./helpers/line-reader";
-export type { LineRange, LineSource } from "./helpers/line-reader";
+export type { LineSource } from "./helpers/line-reader";
 
 // geokernel (bundled): exact B-rep boolean engine, used by default as the RESERVE of web-ifc's own booleans
 // (see SetBooleanFallback and docs/boolean-fallback.md). UMD file: under the bundler it takes the CommonJS branch.
