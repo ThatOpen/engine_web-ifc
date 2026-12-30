@@ -44,8 +44,8 @@ import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
 import { FileIndex } from "./helpers/file-index";
 export type { LineSet } from "./helpers/file-index";
-import { IncrementalReader, type IncrementalReaderOptions, toLineObject } from "./helpers/incremental-reader";
-export type { IncrementalReader, IncrementalReaderOptions };
+import { IncrementalReader, type IncrementalReaderOptions, type LineEdit, toLineObject } from "./helpers/incremental-reader";
+export type { IncrementalReader, IncrementalReaderOptions, LineEdit };
 import type { LineSource } from "./helpers/line-reader";
 export type { LineSource } from "./helpers/line-reader";
 

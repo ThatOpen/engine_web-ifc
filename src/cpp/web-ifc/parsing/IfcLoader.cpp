@@ -7,6 +7,7 @@
 #include <cmath>
 #include <algorithm>
 #include <format>
+#include <optional>
 #include <fast_float/fast_float.h>
 #include <spdlog/spdlog.h>
 #include "IfcLoader.h"
@@ -81,6 +82,131 @@ IFC_SCHEMA IfcLoader::GetSchema() const
      return true;
    }
    
+   void IfcLoader::WriteLine(const IfcLine &line, std::ostream &output, const std::map<uint32_t, std::string> &replacements) const
+   {
+      _tokenStream->MoveTo(line.tapeOffset);
+      bool newLine = true;
+      bool insideSet = false;
+      IfcTokenType prev = IfcTokenType::EMPTY;
+      // where an argument that is replaced goes
+      std::optional<std::ostream> discarded;
+      std::ostream *out = &output;
+      uint32_t depth = 0;
+      uint32_t arguments = 0;
+      while (!_tokenStream->IsAtEnd())
+      {
+        IfcTokenType t = static_cast<IfcTokenType>(_tokenStream->Read<char>());
+
+        const bool startsArgument = depth == 1 && t != IfcTokenType::SET_END && prev != IfcTokenType::LABEL;
+        if (startsArgument || (depth == 1 && t == IfcTokenType::SET_END)) out = &output;
+        if (t == IfcTokenType::SET_BEGIN) depth++;
+        if (t == IfcTokenType::SET_END) depth--;
+
+        if (t != IfcTokenType::SET_END && t != IfcTokenType::LINE_END)
+        {
+          if (insideSet && prev != IfcTokenType::SET_BEGIN && prev != IfcTokenType::LABEL && prev != IfcTokenType::LINE_END)
+          {
+            *out << ",";
+          }
+        }
+
+        if (startsArgument)
+        {
+          const auto replacement = replacements.find(arguments++);
+          if (replacement != replacements.end())
+          {
+            *out << replacement->second;
+            if (!discarded) discarded.emplace(nullptr);
+            out = &*discarded;
+          }
+        }
+
+        if (t == IfcTokenType::LINE_END)
+        {
+          output << ";" << std::endl;
+          break;
+        }
+
+        switch (t)
+        {
+          case IfcTokenType::UNKNOWN:
+          {
+            *out << "*";
+            break;
+          }
+          case IfcTokenType::EMPTY:
+          {
+            *out << "$";
+            break;
+          }
+          case IfcTokenType::SET_BEGIN:
+          {
+            *out << "(";
+            insideSet = true;
+            break;
+          }
+          case IfcTokenType::SET_END:
+          {
+            *out << ")";
+            break;
+          }
+          case IfcTokenType::BINARY:
+          {
+            *out << '\"' << _tokenStream->ReadBinaryString() << '\"';
+            break;
+          }
+          case IfcTokenType::STRING:
+          {
+            *out << "'";
+            *out << _tokenStream->ReadString();
+            *out << "'";
+            break;
+          }
+          case IfcTokenType::ENUM:
+          {
+            *out << "." << _tokenStream->ReadString() << ".";
+            break;
+          }
+          case IfcTokenType::REF:
+          {
+            *out << "#" << _tokenStream->Read<uint32_t>();
+            if (newLine) *out << "=";
+            break;
+          }
+          case IfcTokenType::LABEL:
+          case IfcTokenType::REAL:
+          case IfcTokenType::INTEGER:
+          { 
+            *out << _tokenStream->ReadString();
+            break;
+          }
+          default:
+            break;
+        }
+
+        if (t == IfcTokenType::LINE_END)
+        {
+          newLine = true;
+          insideSet = false;
+        }
+        else
+        {
+          newLine = false;
+        }
+        prev = t;
+      }
+   }
+
+   std::string IfcLoader::GetLineAsText(const uint32_t expressID, const std::map<uint32_t, std::string> &replacements) const
+   {
+      std::ostringstream output;
+      WriteLine(_lines.at(expressID), output, replacements);
+      std::string text = output.str();
+      // without the line break
+      text.pop_back();
+      return text;
+   }
+
    void IfcLoader::SaveFile(const std::function<void(char *, size_t)> &outputData, bool orderLinesByExpressID) const
    { 
       std::ostringstream output;
@@ -112,97 +238,7 @@ IFC_SCHEMA IfcLoader::GetSchema() const
           IfcLine * line = &(*currentLines)[i];
 
           if (line->ifcType == 0) continue;
-          _tokenStream->MoveTo(line->tapeOffset);
-          bool newLine = true;
-          bool insideSet = false;
-          IfcTokenType prev = IfcTokenType::EMPTY;
-          while (!_tokenStream->IsAtEnd())
-          {
-            IfcTokenType t = static_cast<IfcTokenType>(_tokenStream->Read<char>());
-
-            if (t != IfcTokenType::SET_END && t != IfcTokenType::LINE_END)
-            {
-              if (insideSet && prev != IfcTokenType::SET_BEGIN && prev != IfcTokenType::LABEL && prev != IfcTokenType::LINE_END)
-              {
-                output << ",";
-              }
-            }
-
-            if (t == IfcTokenType::LINE_END)
-            {
-              output << ";" << std::endl;
-              break;
-            }
-
-            switch (t)
-            {
-              case IfcTokenType::UNKNOWN:
-              {
-                output << "*";
-                break;
-              }
-              case IfcTokenType::EMPTY:
-              {
-                output << "$";
-                break;
-              }
-              case IfcTokenType::SET_BEGIN:
-              {
-                output << "(";
-                insideSet = true;
-                break;
-              }
-              case IfcTokenType::SET_END:
-              {
-                output << ")";
-                break;
-              }
-              case IfcTokenType::BINARY:
-              {
-                output << '\"' << _tokenStream->ReadBinaryString() << '\"';
-                break;
-              }
-              case IfcTokenType::STRING:
-              {
-                output << "'";
-                output << _tokenStream->ReadString();
-                output << "'";
-                break;
-              }
-              case IfcTokenType::ENUM:
-              {
-                output << "." << _tokenStream->ReadString() << ".";
-                break;
-              }
-              case IfcTokenType::REF:
-              {
-                output << "#" << _tokenStream->Read<uint32_t>();
-                if (newLine) output << "=";
-                break;
-              }
-              case IfcTokenType::LABEL:
-              case IfcTokenType::REAL:
-              case IfcTokenType::INTEGER:
-              { 
-                output << _tokenStream->ReadString();
-                break;
-              }
-              default:
-                break;
-            }
-
-            if (t == IfcTokenType::LINE_END)
-            {
-              newLine = true;
-              insideSet = false;
-            }
-            else
-            {
-              newLine = false;
-            }
-            prev = t;
-          }
-        
+          WriteLine(*line, output);
           linesWritten++;
           if (linesWritten > _lineWriterBuffer ) 
           {

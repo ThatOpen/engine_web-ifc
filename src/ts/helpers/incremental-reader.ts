@@ -2,10 +2,19 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import { FromRawLineData, InheritanceDef, InversePropertyDef } from "../ifc-schema";
+import {
+  Constructors,
+  FromRawLineData,
+  InheritanceDef,
+  InversePropertyDef,
+  ToRawLineData,
+  TypeInitialisers,
+} from "../ifc-schema";
 import type { RawLineData } from "../web-ifc-api";
 import { type FileIndex, LineSet } from "./file-index";
 
+const LABEL = 2;
+const REAL = 4;
 const REF = 5;
 /** What the schema gives for a type code it does not know */
 const UNKNOWN_TYPE = "<WEB-IFC-TYPE-UNKNOWN>";
@@ -72,9 +81,62 @@ interface LineParser {
   GetNameFromTypeCode(type: number): string;
   GetTypeCodeFromName(name: string): number;
   ParseLines(text: Uint8Array, expressIDs: number[]): RawLineData[] | undefined;
+  /** Bytes of each edited line, undefined where an edit cannot be made */
+  EditLines(text: Uint8Array, edits: WritableEdit[]): (Uint8Array | undefined)[] | undefined;
   ParseHeaderLine(text: Uint8Array, headerType: number): any;
   /** Pairs of the express ID of a line and one that its argument at `position` refers to */
   ParseReferences(text: Uint8Array, expressIDs: ArrayLike<number>, position: number): Uint32Array | undefined;
+}
+
+/** Changes to make to a line when it is written. What is not given stays as it is in the source. */
+export interface LineEdit {
+  /** The line in the source */
+  expressID: number;
+  newExpressID?: number;
+  /** Type code, such as `IFCWALL`. It has to have as many arguments as the type of the line. */
+  newType?: number;
+  /**
+   * New values for some or all of the arguments, by their names in the schema, such as `RelatedObjects`. With `newType`
+   * the names are those of that type.
+   *
+   * A value is as in `RawLineData`, or one that `IfcAPI.WriteLine` takes: `new Handle(1)` or `{ type: REF, value: 1 }` for
+   * a reference, `{ type: STRING, value: "a" }` for a text, an array for a list, null for `$` and undefined for `*`.
+   * A typed value such as `IFCLABEL('a')` is `{ type: LABEL, typecode: IFCLABEL, value: "a" }`.
+   */
+  arguments?: Record<string, any>;
+}
+
+/** A `LineEdit` as the wasm module takes it */
+interface WritableEdit {
+  expressID: number;
+  newExpressID?: number;
+  newType?: number;
+  arguments: { position: number; value: any }[];
+}
+
+/** More than the arguments that any type has */
+const MAX_ARGUMENTS = 100;
+
+/**
+ * Positions of the arguments of a type by their names, or undefined if the type is not in the schema. The schema does not
+ * list them, but its constructors take the arguments in order and keep each under its name.
+ */
+function getArgumentPositions(schema: number, type: number): Map<string, number> | undefined {
+  const create = Constructors[schema][type];
+  if (!create) return undefined;
+  const values = Array.from({ length: MAX_ARGUMENTS }, () => []);
+  const line = create(values);
+  const names: string[] = [];
+  for (const name of Object.keys(line)) {
+    const i = values.indexOf(line[name]);
+    if (i !== -1) names[i] = name;
+  }
+  // the constructors leave out derived arguments, written as `*`, which are undefined here
+  const positions = new Map<string, number>();
+  ToRawLineData[schema][type](line).forEach((value: unknown, position: number) => {
+    if (value !== undefined) positions.set(names[positions.size], position);
+  });
+  return positions;
 }
 
 /**
@@ -90,6 +152,7 @@ export class IncrementalReader {
   private readonly schema: number;
   private readonly parser: LineParser;
   private readonly typeNames = new Map<number, string>();
+  private readonly argumentPositions = new Map<number, Map<string, number> | undefined>();
   private readonly referrers = new Map<string, Promise<Referrers>>();
 
   /** @ignore */
@@ -185,6 +248,61 @@ export class IncrementalReader {
       if (line?.ID !== id) throw new Error(`Line #${id} is not where it was indexed`);
       return line;
     });
+  }
+
+  /**
+   * Writes lines of the source with changes, for example to leave some lines out of a relation, to change a value,
+   * or to renumber lines. The source itself is not changed.
+   * @returns the bytes of each line, up to and including the closing `;`
+   * @throws if the file has no such line, if the type of a line has no such argument or is not in the schema of
+   * the file, or if a value cannot be written
+   */
+  async editLines(edits: LineEdit[]): Promise<Uint8Array[]> {
+    if (edits.length === 0) return [];
+    const writable = edits.map((edit): WritableEdit => {
+      const { expressID, newExpressID, newType } = edit;
+      const type = this.index.getLineType(expressID);
+      if (type === 0) throw new Error(`The file has no line #${expressID}`);
+      if (newExpressID !== undefined && !(newExpressID > 0 && newExpressID === newExpressID >>> 0)) {
+        throw new Error(`${newExpressID} is not an express ID`);
+      }
+      const changes = Object.entries(edit.arguments ?? {}).map(([name, value]) => ({
+        position: this.getArgumentPosition(newType ?? type, name),
+        value: this.toWritable(value),
+      }));
+      return { expressID, newExpressID, newType, arguments: changes };
+    });
+    const text = await this.index.readLines([...new Set(edits.map(({ expressID }) => expressID))]);
+    const lines = this.parser.EditLines(text, writable);
+    return edits.map(({ expressID }, i) => {
+      const line = lines?.[i];
+      if (!line) throw new Error(`Line #${expressID} cannot be edited like this, or is not where it was indexed`);
+      return line;
+    });
+  }
+
+  private getArgumentPosition(type: number, name: string): number {
+    if (!this.argumentPositions.has(type)) this.argumentPositions.set(type, getArgumentPositions(this.schema, type));
+    const positions = this.argumentPositions.get(type);
+    const position = positions?.get(name);
+    if (position === undefined) {
+      const typeName = this.parser.GetNameFromTypeCode(type);
+      throw new Error(positions ? `${typeName} has no argument ${name}` : `${typeName} is not in the schema of the file`);
+    }
+    return position;
+  }
+
+  /** Raw data leaves out what the writer needs: which kind of value a typed value has, and the number of a real */
+  private toWritable(value: any): any {
+    if (Array.isArray(value)) return value.map((item) => this.toWritable(item));
+    if (value?.type === LABEL && value.label === undefined) {
+      const create = TypeInitialisers[this.schema]?.[value.typecode];
+      if (!create) throw new Error("The type of a value is not in the schema of the file");
+      const { type, name, internalValue, value: content } = create(value.value);
+      return { type: LABEL, label: name, valueType: type, internalValue, value: content };
+    }
+    if (value?.type === REAL && value.internalValue === undefined) return { type: REAL, internalValue: value.value };
+    return value;
   }
 
   /**

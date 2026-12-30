@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, IFCRELAGGREGATES, IFCWALL, IfcAPI, IncrementalReader, IncrementalReaderOptions, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
+import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, Handle, IFC4, IFCBOOLEAN, IFCLABEL, IFCRELAGGREGATES, IFCSTYLEDITEM, IFCWALL, IfcAPI, IncrementalReader, IncrementalReaderOptions, LogLevel, ModelLoadCallback, RawLineData } from '../../dist/web-ifc-api-node.js';
 
 const file = (lines: string[], schema = "FILE_SCHEMA(('IFC4'));") => new TextEncoder().encode(
 	`ISO-10303-21;HEADER;FILE_DESCRIPTION(('a;b'),'2;1');FILE_NAME('caf\\X2\\00E9\\X0\\','',(''),(''),'','','');${schema}ENDSEC;DATA;${lines.join("\n")}ENDSEC;END-ISO-10303-21;`);
@@ -293,6 +293,124 @@ describe('IncrementalReader', () => {
 		const curve = await lines.getLine(1, { flatten: true });
 		expect(curve.Trim1.map((t: any) => t.expressID ?? t.value)).toEqual([3, 3.5]);
 		expect(curve.Trim2.map((t: any) => t.expressID ?? t.value)).toEqual([2, 3]);
+	});
+
+	describe('editLines', () => {
+		const text = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1');
+		const ref = (value: number) => ({ type: 5, value });
+		const refs = (...ids: number[]) => ids.map(ref);
+		const relation = "#1=IFCRELAGGREGATES('0YvctVUKr0kugbFTf53O9L',$,$,$,#8,(#1,#2));";
+		const everything = "#2=IFCBUILDINGSTOREY('it''s \\X2\\00E9\\X0\\ \\S\\',(#5)',*,IFCREAL(-1.50E-3),((1.,2),(#3)),(),.T.,\"0FF\",IFCX((#4,IFCY(.U.))),#5,$);";
+		const names = ["GlobalId", "OwnerHistory", "Name", "Description", "ObjectType", "ObjectPlacement", "Representation", "LongName", "CompositionType", "Elevation"];
+
+		test('writes lines with other references', async () => {
+			const lines = await createReader(file([relation, everything, "#3=IFCNOTATYPE($,1.50);"]));
+			expect((await lines.editLines([
+				{ expressID: 1, arguments: { RelatedObjects: refs(2) } },
+				{ expressID: 1, arguments: { RelatedObjects: refs(7, 8, 9), RelatingObject: null } },
+				{ expressID: 1, arguments: { GlobalId: ref(3), RelatedObjects: [] } },
+				{ expressID: 2, arguments: {} },
+				{ expressID: 3 },
+			])).map(text)).toEqual([
+				relation.replace("(#1,#2)", "(#2)"),
+				relation.replace("#8,(#1,#2)", "$,(#7,#8,#9)"),
+				relation.replace("'0YvctVUKr0kugbFTf53O9L'", "#3").replace("(#1,#2)", "()"),
+				everything,
+				"#3=IFCNOTATYPE($,1.50);",
+			]);
+			expect(await lines.editLines([])).toEqual([]);
+		});
+
+		test('replaces any argument, and only that one', async () => {
+			const lines = await createReader(file([everything]));
+			const args = ["'it''s \\X2\\00E9\\X0\\ \\S\\',(#5)'", "*", "IFCREAL(-1.50E-3)", "((1.,2),(#3))", "()", ".T.", '"0FF"', "IFCX((#4,IFCY(.U.)))", "#5", "$"];
+			for (let i = 0; i < args.length; i++) {
+				const [line] = await lines.editLines([{ expressID: 2, arguments: { [names[i]]: refs(6, 7) } }]);
+				expect(text(line)).toBe(`#2=IFCBUILDINGSTOREY(${args.map((arg, j) => i === j ? "(#6,#7)" : arg).join()});`);
+			}
+		});
+
+		test('counts the derived arguments, which have no name', async () => {
+			const lines = await createReader(file(["#1=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);", "#2=IFCORIENTEDEDGE(*,*,#3,.T.);", "#3=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('a','b',*,*,*,*,#4,$,.MODEL_VIEW.,$);"]));
+			expect((await lines.editLines([
+				{ expressID: 1, arguments: { Prefix: null } },
+				{ expressID: 2, arguments: { EdgeElement: ref(5) } },
+				{ expressID: 3, arguments: { ContextType: null, ParentContext: ref(6) } },
+			])).map(text)).toEqual(["#1=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);", "#2=IFCORIENTEDEDGE(*,*,#5,.T.);", "#3=IFCGEOMETRICREPRESENTATIONSUBCONTEXT('a',$,*,*,*,*,#6,$,.MODEL_VIEW.,$);"]);
+			await expect(lines.editLines([{ expressID: 1, arguments: { Dimensions: null } }])).rejects.toThrow("has no argument Dimensions");
+		});
+
+		test('keeps the bytes of a text whatever its encoding', async () => {
+			const bytes = Buffer.from(Buffer.from(file(["#1=IFCWALL('caf?',#2);"])).toString('latin1').replace('caf?', 'caf\xe9'), 'latin1');
+			expect(text((await (await createReader(bytes)).editLines([{ expressID: 1, arguments: { OwnerHistory: null } }]))[0])).toBe("#1=IFCWALL('caf\xe9',$);");
+		});
+
+		test('takes any kind of value', async () => {
+			const lines = await createReader(file([everything]));
+			const write = async (value: any) => text((await lines.editLines([{ expressID: 2, arguments: { Elevation: value } }]))[0]).slice(everything.length - 3, -2);
+			expect(await write(new Handle(3))).toBe("#3");
+			expect(await write({ type: 1, value: "it's caf\u00e9, (#1);" })).toBe("'it''s caf\\X2\\00E9\\X0\\, (#1);'");
+			expect(await write(new IFC4.IfcLabel("a"))).toBe("'a'");
+			expect(await write(new IFC4.IfcReal(-0.25))).toBe("-0.25");
+			expect(Number(await write({ type: 4, value: "0.12345678901234567" }))).toBe(0.12345678901234567);
+			expect(await write({ type: 10, value: 7 })).toBe("7");
+			expect(await write({ type: 3, value: "ELEMENT" })).toBe(".ELEMENT.");
+			expect(await write({ type: 3, value: false })).toBe(".F.");
+			expect(await write({ type: 11, value: "0FF" })).toBe('"0FF"');
+			expect(await write(undefined)).toBe("*");
+			expect(await write([[ref(1), null], []])).toBe("((#1,$),())");
+			expect(await write({ type: 2, typecode: IFCLABEL, value: "a" })).toBe("IFCLABEL('a')");
+			expect(await write([{ type: 2, typecode: IFCBOOLEAN, value: true }, { type: 2, label: "IFCINTEGER", valueType: 10, value: 4 }])).toBe("(IFCBOOLEAN(.T.),IFCINTEGER(4))");
+		});
+
+		test('takes the values of raw data', async () => {
+			const lines = await createReader(file(values));
+			// a number may be written in another way
+			const numbers = (raw: any) => JSON.parse(JSON.stringify(raw), (_, value) => typeof value === "string" && /^-?\d+\.\d*(E-?\d+)?$/.test(value) ? Number(value) : value);
+			for (const id of [1, 2, 3, 4, 5, 6, 7]) {
+				const [raw] = await lines.getRawLinesData([id]) as RawLineData[];
+				const names = Object.keys(await lines.getLine(id)).filter((name) => !["expressID", "type", "Dimensions"].includes(name)); // the last one is derived
+				expect(names).toHaveLength(raw.arguments.length);
+				const [line] = await lines.editLines([{ expressID: id, arguments: Object.fromEntries(names.map((name, i) => [name, raw.arguments[i]])) }]);
+				expect(numbers(await (await createReader(file([text(line)]))).getRawLinesData([id]))).toEqual(numbers([raw]));
+			}
+		});
+
+		test('changes the ID, and the type, whose names the arguments have then', async () => {
+			const lines = await createReader(file([relation]));
+			expect((await lines.editLines([
+				{ expressID: 1, newExpressID: 4294967295 },
+				{ expressID: 1, newType: IFCSTYLEDITEM, arguments: { Item: ref(2), Styles: refs(3), Name: null } },
+				{ expressID: 1, newExpressID: 7, newType: IFCSTYLEDITEM },
+				{ expressID: 1 },
+			])).map(text)).toEqual([
+				relation.replace("#1=", "#4294967295="),
+				"#1=IFCSTYLEDITEM(#2,(#3),$,$,#8,(#1,#2));",
+				relation.replace("#1=IFCRELAGGREGATES", "#7=IFCSTYLEDITEM"),
+				relation,
+			]);
+		});
+
+		test('rejects what it cannot edit', async () => {
+			const lines = await createReader(file([relation, "#2=IFCNOTATYPE($);"]));
+			await expect(lines.editLines([{ expressID: 9 }])).rejects.toThrow("no line #9");
+			await expect(lines.editLines([{ expressID: 1, arguments: { RelatedObject: null } }])).rejects.toThrow(/IfcRelAggregates has no argument RelatedObject$/i);
+			await expect(lines.editLines([{ expressID: 1, arguments: [null] as any }])).rejects.toThrow("has no argument 0");
+			await expect(lines.editLines([{ expressID: 1, newType: IFCSTYLEDITEM, arguments: { RelatedObjects: null } }])).rejects.toThrow(/IfcStyledItem has no argument RelatedObjects/i);
+			await expect(lines.editLines([{ expressID: 2, arguments: { Name: null } }])).rejects.toThrow("not in the schema");
+			await expect(lines.editLines([{ expressID: 1, newType: IFCWALL, arguments: { Tag: null } }])).rejects.toThrow("#1 cannot be edited"); // it has fewer
+			await expect(lines.editLines([{ expressID: 1, newType: 5 }])).rejects.toThrow("#1 cannot be edited");
+			await expect(lines.editLines([{ expressID: 1, arguments: { Name: { type: 1, value: "a".repeat(70000) } } }])).rejects.toThrow("#1 cannot be edited");
+			await expect(lines.editLines([{ expressID: 1, arguments: { Name: { type: 2, typecode: 5, value: 1 } } }])).rejects.toThrow("not in the schema");
+			for (const newExpressID of [0, -1, 1.5, 2 ** 32]) await expect(lines.editLines([{ expressID: 1, newExpressID }])).rejects.toThrow("not an express ID");
+		});
+
+		test.each(["dental_clinic.ifc", "Sample_entities.ifc"])('writes lines of %s so that they are read the same', async (name) => {
+			const lines = await createReader(fs.readFileSync(path.join(__dirname, '../ifcfiles/public', name)));
+			const ids = Array.from(lines.getAllLines().subarray(0, 20000));
+			const edited = await createReader(file((await lines.editLines(ids.map((expressID) => ({ expressID, arguments: {} })))).map(text)));
+			expect(await edited.getRawLinesData(ids)).toEqual(await lines.getRawLinesData(ids));
+		});
 	});
 
 	describe('relations between lines', () => {

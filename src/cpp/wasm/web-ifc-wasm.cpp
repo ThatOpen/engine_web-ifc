@@ -8,7 +8,9 @@
 #include <stack>
 #include <cstdint>
 #include <cmath>
+#include <map>
 #include <memory>
+#include <optional>
 #include <emscripten/bind.h>
 #include <spdlog/spdlog.h>
 #include <limits>
@@ -765,10 +767,9 @@ bool ValidateBinaryArguments(const emscripten::val &value)
     return true;
 }
 
-bool WriteValue(uint32_t modelID, webifc::parsing::IfcTokenType t, emscripten::val value)
+bool WriteValue(webifc::parsing::IfcLoader &loader, webifc::parsing::IfcTokenType t, emscripten::val value)
 {
     bool responseCode = true;
-    auto loader = manager.GetIfcLoader(modelID);
     switch (t)
     {
     case webifc::parsing::IfcTokenType::BINARY:
@@ -776,16 +777,16 @@ bool WriteValue(uint32_t modelID, webifc::parsing::IfcTokenType t, emscripten::v
         if (!IsBinaryValue(value)) return false;
         std::string text = value.as<std::string>();
         std::transform(text.begin(), text.end(), text.begin(), webifc::parsing::CanonicalBinaryDigit);
-        loader->Push<webifc::parsing::BinaryLength>(static_cast<webifc::parsing::BinaryLength>(text.size()));
-        loader->Push((void*)text.data(), text.size());
+        loader.Push<webifc::parsing::BinaryLength>(static_cast<webifc::parsing::BinaryLength>(text.size()));
+        loader.Push((void*)text.data(), text.size());
         break;
     }
     case webifc::parsing::IfcTokenType::STRING:
     {
         std::string text;
         if (!EncodeStringValue(value, text)) return false;
-        loader->Push<uint16_t>(static_cast<uint16_t>(text.size()));
-        loader->Push((void*)text.data(), text.size());
+        loader.Push<uint16_t>(static_cast<uint16_t>(text.size()));
+        loader.Push((void*)text.data(), text.size());
         break;
     }
     case webifc::parsing::IfcTokenType::ENUM:
@@ -804,83 +805,82 @@ bool WriteValue(uint32_t modelID, webifc::parsing::IfcTokenType t, emscripten::v
         else if (copy == "false")
             copy = "F";
         uint16_t length = copy.size();
-        loader->Push<uint16_t>((uint16_t)length);
-        loader->Push((void *)copy.c_str(), copy.size());
+        loader.Push<uint16_t>((uint16_t)length);
+        loader.Push((void *)copy.c_str(), copy.size());
 
         break;
     }
     case webifc::parsing::IfcTokenType::REF:
     {
         uint32_t val = value.as<uint32_t>();
-        loader->Push<uint32_t>(val);
+        loader.Push<uint32_t>(val);
 
         break;
     }
     case webifc::parsing::IfcTokenType::REAL:
     {
         double val = value.as<double>();
-        loader->PushDouble(val);
+        loader.PushDouble(val);
         break;
     }
     case webifc::parsing::IfcTokenType::INTEGER:
     {
         if (!IsSafeInteger(value)) return false;
-        loader->PushInt(static_cast<int64_t>(value.as<double>()));
+        loader.PushInt(static_cast<int64_t>(value.as<double>()));
         break;
     }
     default:
         // use undefined to signal val parse issue
-        loader->Push<uint8_t>('?');
+        loader.Push<uint8_t>('?');
         responseCode = false;
     }
     return responseCode;
 }
 
-bool WriteSet(uint32_t modelID, emscripten::val &val)
+bool WriteSet(webifc::parsing::IfcLoader &loader, emscripten::val &val)
 {
     bool responseCode = true;
-    auto loader = manager.GetIfcLoader(modelID);
-    loader->Push<uint8_t>(webifc::parsing::IfcTokenType::SET_BEGIN);
+    loader.Push<uint8_t>(webifc::parsing::IfcTokenType::SET_BEGIN);
 
     uint32_t size = val["length"].as<uint32_t>();
     for (size_t i = 0; i < size; i++)
     {
         emscripten::val child = val[std::to_string(i)];
         if (child.isNull())
-            loader->Push<uint8_t>(webifc::parsing::IfcTokenType::EMPTY);
+            loader.Push<uint8_t>(webifc::parsing::IfcTokenType::EMPTY);
         else if (child.isUndefined())
-            loader->Push<uint8_t>(webifc::parsing::IfcTokenType::UNKNOWN);
+            loader.Push<uint8_t>(webifc::parsing::IfcTokenType::UNKNOWN);
         else if (child.isArray())
-            responseCode = WriteSet(modelID, child) && responseCode;
+            responseCode = WriteSet(loader, child) && responseCode;
         else if (child["value"].isArray())
         {
             emscripten::val innerVal = child["value"];
             webifc::parsing::IfcTokenType type = static_cast<webifc::parsing::IfcTokenType>(child["type"].as<uint32_t>());
-            loader->Push(webifc::parsing::IfcTokenType::SET_BEGIN);
+            loader.Push(webifc::parsing::IfcTokenType::SET_BEGIN);
             uint32_t sz = innerVal["length"].as<uint32_t>();
             for (size_t z = 0; z < sz; z++)
             {
-                loader->Push<uint8_t>(type);
+                loader.Push<uint8_t>(type);
                 if (type == webifc::parsing::IfcTokenType::BINARY || type == webifc::parsing::IfcTokenType::STRING)
                 {
-                    responseCode = WriteValue(modelID, type, innerVal[std::to_string(z)]) && responseCode;
+                    responseCode = WriteValue(loader, type, innerVal[std::to_string(z)]) && responseCode;
                 }
                 else if (type == webifc::parsing::IfcTokenType::INTEGER)
                 {
-                    if (!WriteValue(modelID, type, innerVal[std::to_string(z)])) responseCode = false;
+                    if (!WriteValue(loader, type, innerVal[std::to_string(z)])) responseCode = false;
                 }
                 else
                 {
                     double value = innerVal[std::to_string(z)].as<double>();
-                    loader->PushDouble(value);
+                    loader.PushDouble(value);
                 }
             }
-            loader->Push(webifc::parsing::IfcTokenType::SET_END);
+            loader.Push(webifc::parsing::IfcTokenType::SET_END);
         }
         else if (child["type"].isNumber())
         {
             webifc::parsing::IfcTokenType type = static_cast<webifc::parsing::IfcTokenType>(child["type"].as<uint32_t>());
-            loader->Push(type);
+            loader.Push(type);
             switch (type)
             {
             case webifc::parsing::IfcTokenType::LINE_END:
@@ -905,21 +905,21 @@ bool WriteSet(uint32_t modelID, emscripten::val &val)
                 std::string copy = label.as<std::string>();
 
                 uint16_t length = copy.size();
-                loader->Push<uint16_t>((uint16_t)length);
-                loader->Push((void *)copy.c_str(), copy.size());
+                loader.Push<uint16_t>((uint16_t)length);
+                loader.Push((void *)copy.c_str(), copy.size());
 
-                loader->Push<uint8_t>(webifc::parsing::IfcTokenType::SET_BEGIN);
+                loader.Push<uint8_t>(webifc::parsing::IfcTokenType::SET_BEGIN);
 
-                loader->Push<uint8_t>(valueType);
-                responseCode = WriteValue(modelID, valueType, value) && responseCode;
+                loader.Push<uint8_t>(valueType);
+                responseCode = WriteValue(loader, valueType, value) && responseCode;
 
-                loader->Push<uint8_t>(webifc::parsing::IfcTokenType::SET_END);
+                loader.Push<uint8_t>(webifc::parsing::IfcTokenType::SET_END);
 
                 break;
             }
             case webifc::parsing::IfcTokenType::REAL:
             {
-                responseCode = WriteValue(modelID, type, child["internalValue"]) && responseCode;
+                responseCode = WriteValue(loader, type, child["internalValue"]) && responseCode;
                 break;
             }
             case webifc::parsing::IfcTokenType::BINARY:
@@ -928,7 +928,7 @@ bool WriteSet(uint32_t modelID, emscripten::val &val)
             case webifc::parsing::IfcTokenType::REF:
             case webifc::parsing::IfcTokenType::INTEGER:
             {
-                responseCode = WriteValue(modelID, type, child["value"]) && responseCode;
+                responseCode = WriteValue(loader, type, child["value"]) && responseCode;
                 break;
             }
             default:
@@ -944,8 +944,8 @@ bool WriteSet(uint32_t modelID, emscripten::val &val)
                 type = webifc::parsing::IfcTokenType::STRING;
             else
                 type = webifc::parsing::IfcTokenType::ENUM;
-            loader->Push<uint8_t>(type);
-            responseCode = WriteValue(modelID, type, child) && responseCode;
+            loader.Push<uint8_t>(type);
+            responseCode = WriteValue(loader, type, child) && responseCode;
         }
         else
         {
@@ -954,8 +954,29 @@ bool WriteSet(uint32_t modelID, emscripten::val &val)
         }
     }
 
-    loader->Push<uint8_t>(webifc::parsing::IfcTokenType::SET_END);
+    loader.Push<uint8_t>(webifc::parsing::IfcTokenType::SET_END);
     return responseCode;
+}
+
+// Whether values can be written, which has to be known before any of their tokens are
+bool ValidateArguments(const emscripten::val &parameters)
+{
+    if (!ValidateBinaryArguments(parameters))
+    {
+        spdlog::error("Invalid STEP binary value: expected a hex string with valid padding");
+        return false;
+    }
+    if (!ValidateIntegerArguments(parameters))
+    {
+        spdlog::error("Integer write rejected: expected a number within the JavaScript safe integer range");
+        return false;
+    }
+    if (!ValidateStringArguments(parameters))
+    {
+        spdlog::error("STRING exceeds the encoded tape limit or is not a string");
+        return false;
+    }
+    return true;
 }
 
 std::string GetNameFromTypeCode(uint32_t type)
@@ -977,21 +998,8 @@ bool WriteHeaderLine(uint32_t modelID, uint32_t type, emscripten::val parameters
 {
     if (!manager.IsModelOpen(modelID))
         return false;
-    if (!ValidateBinaryArguments(parameters))
-    {
-        spdlog::error("Invalid STEP binary value: expected a hex string with valid padding");
+    if (!ValidateArguments(parameters))
         return false;
-    }
-    if (!ValidateIntegerArguments(parameters))
-    {
-        spdlog::error("Integer write rejected: expected a number within the JavaScript safe integer range");
-        return false;
-    }
-    if (!ValidateStringArguments(parameters))
-    {
-        spdlog::error("STRING exceeds the encoded tape limit or is not a string");
-        return false;
-    }
     auto loader = manager.GetIfcLoader(modelID);
     uint32_t start = loader->GetTotalSize();
     std::string ifcName = manager.GetSchemaManager().IfcTypeCodeToType(type);
@@ -999,7 +1007,7 @@ bool WriteHeaderLine(uint32_t modelID, uint32_t type, emscripten::val parameters
     loader->Push<uint8_t>(webifc::parsing::IfcTokenType::LABEL);
     loader->Push<uint16_t>((uint16_t)ifcName.size());
     loader->Push((void *)ifcName.data(), ifcName.size());
-    bool responseCode = WriteSet(modelID, parameters);
+    bool responseCode = WriteSet(*loader, parameters);
     loader->Push<uint8_t>(webifc::parsing::IfcTokenType::LINE_END);
     if (responseCode) loader->AddHeaderLineTape(type, start);
     return responseCode;
@@ -1015,21 +1023,8 @@ bool WriteLine(uint32_t modelID, uint32_t expressID, uint32_t type, emscripten::
 {
     if (!manager.IsModelOpen(modelID))
         return false;
-    if (!ValidateBinaryArguments(parameters))
-    {
-        spdlog::error("Invalid STEP binary value: expected a hex string with valid padding");
+    if (!ValidateArguments(parameters))
         return false;
-    }
-    if (!ValidateIntegerArguments(parameters))
-    {
-        spdlog::error("Integer write rejected: expected a number within the JavaScript safe integer range");
-        return false;
-    }
-    if (!ValidateStringArguments(parameters))
-    {
-        spdlog::error("STRING exceeds the encoded tape limit or is not a string");
-        return false;
-    }
     auto loader = manager.GetIfcLoader(modelID);
     uint32_t start = loader->GetTotalSize();
 
@@ -1043,7 +1038,7 @@ bool WriteLine(uint32_t modelID, uint32_t expressID, uint32_t type, emscripten::
     loader->Push<uint8_t>(webifc::parsing::IfcTokenType::LABEL);
     loader->Push<uint16_t>((uint16_t)ifcName.size());
     loader->Push((void *)ifcName.data(), ifcName.size());
-    bool responseCode = WriteSet(modelID, parameters);
+    bool responseCode = WriteSet(*loader, parameters);
     // end line
     loader->Push<uint8_t>(webifc::parsing::IfcTokenType::LINE_END);
 
@@ -1266,6 +1261,82 @@ emscripten::val ParseLines(std::string text, emscripten::val expressIDs)
     const uint32_t size = expressIDs["length"].as<uint32_t>();
     for (uint32_t x = 0; x < size; x++)
         result.set(x, GetLine(loader, expressIDs[x].as<uint32_t>()));
+    return result;
+}
+
+// The text of a list of arguments, with its parentheses, or nothing if it cannot be written
+std::optional<std::string> FormatArguments(emscripten::val arguments)
+{
+    if (!ValidateArguments(arguments))
+        return std::nullopt;
+    // as a line that only has the arguments
+    webifc::parsing::IfcLoader loader(1 << 16, 0, 0, manager.GetSchemaManager());
+    const bool written = WriteSet(loader, arguments);
+    loader.Push<uint8_t>(webifc::parsing::IfcTokenType::LINE_END);
+    if (!written)
+        return std::nullopt;
+    loader.UpdateLineTape(1, webifc::schema::FILE_NAME, 0);
+    std::string text = loader.GetLineAsText(1);
+    text.pop_back();
+    return text;
+}
+
+// The text of a line with the changes of an edit, or nothing if they cannot be made. See LineEdit in line-resolver.ts.
+std::optional<std::string> EditLine(const webifc::parsing::IfcLoader &loader, const emscripten::val &edit)
+{
+    const uint32_t expressID = edit["expressID"].as<uint32_t>();
+    if (!loader.IsValidExpressID(expressID))
+        return std::nullopt;
+
+    const auto arguments = edit["arguments"];
+    std::map<uint32_t, std::string> replacements;
+    if (!arguments.isUndefined())
+    {
+        const uint32_t count = loader.GetNoLineArguments(expressID);
+        const uint32_t size = arguments["length"].as<uint32_t>();
+        for (uint32_t i = 0; i < size; i++)
+        {
+            const uint32_t position = arguments[i]["position"].as<uint32_t>();
+            auto value = emscripten::val::array();
+            value.set(0, arguments[i]["value"]);
+            const auto text = FormatArguments(value);
+            if (position >= count || !text)
+                return std::nullopt;
+            replacements[position] = text->substr(1, text->size() - 2);
+        }
+    }
+
+    std::string line = loader.GetLineAsText(expressID, replacements);
+    if (!edit["newType"].isUndefined())
+    {
+        std::string name = manager.GetSchemaManager().IfcTypeCodeToType(edit["newType"].as<uint32_t>());
+        if (name == manager.GetSchemaManager().IfcTypeCodeToType(0))
+            return std::nullopt;
+        std::transform(name.begin(), name.end(), name.begin(), ::toupper);
+        const size_t start = line.find('=') + 1;
+        line.replace(start, line.find('(') - start, name);
+    }
+    if (!edit["newExpressID"].isUndefined())
+        line.replace(0, line.find('='), "#" + std::to_string(edit["newExpressID"].as<uint32_t>()));
+    return line;
+}
+
+// Writes lines that are not in a model, with changes: text holds the lines that are edited.
+// Returns the bytes of each line, with undefined where an edit cannot be made, or undefined if the text is malformed.
+emscripten::val EditLines(std::string text, emscripten::val edits)
+{
+    auto loader = CreateLinesLoader(text);
+    if (!LoadLines(loader, text))
+        return emscripten::val::undefined();
+    auto result = emscripten::val::array();
+    const uint32_t size = edits["length"].as<uint32_t>();
+    for (uint32_t i = 0; i < size; i++)
+    {
+        const auto line = EditLine(loader, edits[i]);
+        // a copy, as bytes: the encoding of the source is not known
+        result.set(i, line ? emscripten::val(emscripten::typed_memory_view(line->size(), reinterpret_cast<const uint8_t *>(line->data()))).call<emscripten::val>("slice")
+                           : emscripten::val::undefined());
+    }
     return result;
 }
 
@@ -1669,6 +1740,7 @@ EMSCRIPTEN_BINDINGS(my_module)
     emscripten::function("ParseLines", &ParseLines);
     emscripten::function("ParseHeaderLine", &ParseHeaderLine);
     emscripten::function("ParseReferences", &ParseReferences);
+    emscripten::function("EditLines", &EditLines);
     emscripten::function("GetLineType", &GetLineType);
     emscripten::function("GetHeaderLine", emscripten::select_overload<emscripten::val(uint32_t, uint32_t)>(&GetHeaderLine));
     emscripten::function("WriteLine", &WriteLine);
