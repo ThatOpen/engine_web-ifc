@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, IFCRELAGGREGATES, IFCSTYLEDITEM, IFCWALL, IfcAPI, IncrementalReader, IncrementalReaderOptions, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
+import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, IFCRELAGGREGATES, IFCWALL, IfcAPI, IncrementalReader, IncrementalReaderOptions, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
 
 const file = (lines: string[], schema = "FILE_SCHEMA(('IFC4'));") => new TextEncoder().encode(
 	`ISO-10303-21;HEADER;FILE_DESCRIPTION(('a;b'),'2;1');FILE_NAME('caf\\X2\\00E9\\X0\\','',(''),(''),'','','');${schema}ENDSEC;DATA;${lines.join("\n")}ENDSEC;END-ISO-10303-21;`);
@@ -350,10 +350,30 @@ describe('IncrementalReader', () => {
 
 		test('finds the lines that refer to lines', async () => {
 			const lines = await createReader(bytes);
-			expect(await lines.getReferrers([7, 8, 1], IFCSTYLEDITEM, 0)).toEqual([11, 10]);
-			expect(await lines.getReferrers([12, 8], IFCSTYLEDITEM, 1)).toEqual([10, 11]);
-			expect(await lines.getReferrers([6, 7], IFCRELAGGREGATES, 5)).toEqual([12]);
-			expect(await lines.getReferrers([6], IFCRELAGGREGATES, 4)).toEqual([]);
+			expect(await lines.getReferrers([7, 8, 1], "StyledByItem")).toEqual([11, 10]); // a wall does not have it
+			expect(await lines.getReferrers([1, 1, 99], "IsDecomposedBy")).toEqual([12]);
+			expect(await lines.getReferrers([1, 6], "Decomposes")).toEqual([12]);
+			expect(await lines.getReferrers([6], "IsDecomposedBy")).toEqual([]);
+			expect(await lines.getReferrers([], "IsDecomposedBy")).toEqual([]);
+			await expect(lines.getReferrers([1], "RelatingObject")).rejects.toThrow("No type in IFC4 has the inverse property RelatingObject");
+		});
+
+		test.each(["IFC2X3", "IFC4", "IFC4X3"])('finds what the inverse properties of lines have in %s', async (schema) => {
+			const lines = await createReader(file([
+				"#1=IFCWALL($,$,$,$,$,$,$,$,$);",
+				"#2=IFCRELAGGREGATES($,$,$,$,#1,(#3));",
+				"#3=IFCWALL($,$,$,$,$,$,$,$,$);",
+				"#4=IFCRELNESTS($,$,$,$,#1,(#3));", // also a decomposition in IFC2X3
+				"#5=IFCRELVOIDSELEMENT($,$,$,$,#1,#6);",
+				"#6=IFCOPENINGELEMENT($,$,$,$,$,$,$,$,$);",
+				"#7=IFCRELVOIDSELEMENT($,$,$,$,#3,#6);", // an opening only voids one element
+			], `FILE_SCHEMA(('${schema}'));`));
+			for (const [id, name, expected] of [[1, "IsDecomposedBy", schema === "IFC2X3" ? [2, 4] : [2]], [1, "HasOpenings", [5]], [6, "VoidsElements", [5]]] as const) {
+				const line = await lines.getLine(id, { inverse: true, inversePropKey: name });
+				const found = await lines.getReferrers([id], name);
+				expect([...found].sort()).toEqual(expected);
+				expect([line[name]].flat().map((r: any) => r.value)).toEqual(found);
+			}
 		});
 	});
 

@@ -63,6 +63,10 @@ interface GetLinesOptions {
   inversePropKey?: string | null;
 }
 
+/** From `InversePropertyDef`: the lines of a type, or a subtype of it, whose argument at `position` refers to a line */
+type InverseProperty = [name: string, type: number, position: number, isSet: boolean];
+type InverseFinder = (expressID: number) => number[];
+
 /** The part of the wasm module that parses lines without a model */
 interface LineParser {
   GetNameFromTypeCode(type: number): string;
@@ -277,17 +281,32 @@ export class IncrementalReader {
   }
 
   /**
-   * Finds the lines of a type that refer to lines, such as the IFCSTYLEDITEM of geometry. The first use for a type and
-   * position reads all the lines of that type. What they refer to is kept for the next use.
-   * @param expressIDs lines that are referred to
-   * @param type type code of the lines that refer to them. Does not include subtypes.
-   * @param position index of the argument with the reference, or the list of references
+   * Finds the lines that refer to lines through an inverse property, as `getLines` does with `inverse`, but without
+   * reading the lines themselves. The first use of a property reads all the lines of the types it comes from, to find what
+   * they refer to. This is kept for the next use.
+   * @param expressIDs lines that are referred to. Those of a type that does not have the property are left out.
+   * @param inversePropKey name of the property, such as `IsDecomposedBy` for the relations that a line is the whole of,
+   * or `StyledByItem` for the styles of geometry
    * @returns express IDs of the lines, each one once
+   * @throws if no type in the schema of the file has the property
    */
-  async getReferrers(expressIDs: Iterable<number>, type: number, position: number): Promise<number[]> {
-    const referrers = await this.readReferrers(type, position);
+  async getReferrers(expressIDs: Iterable<number>, inversePropKey: string): Promise<number[]> {
+    const properties: Record<number, InverseProperty[]> = InversePropertyDef[this.schema];
+    const isProperty = ([name]: InverseProperty) => name === inversePropKey;
+    if (!Object.values(properties).some((ofType) => ofType.some(isProperty))) {
+      throw new Error(`No type in ${this.schemaName} has the inverse property ${inversePropKey}`);
+    }
     const found = new Set<number>();
-    for (const expressID of expressIDs) for (const referrer of referrers.get(expressID)) found.add(referrer);
+    /** by the type of the line that is referred to */
+    const finders = new Map<number, InverseFinder | undefined>();
+    for (const expressID of expressIDs) {
+      const type = this.index.getLineType(expressID);
+      if (!finders.has(type)) {
+        const property = properties[type]?.find(isProperty);
+        finders.set(type, property && (await this.readInverse(property)));
+      }
+      for (const referrer of finders.get(type)?.(expressID) ?? []) found.add(referrer);
+    }
     return [...found];
   }
 
@@ -297,17 +316,26 @@ export class IncrementalReader {
   }
 
   private async addInverse(line: any, flatten: boolean, inversePropKey: string | null) {
-    for (const [name, type, position, isSet] of InversePropertyDef[this.schema][line.type] ?? []) {
+    const properties: InverseProperty[] = InversePropertyDef[this.schema][line.type] ?? [];
+    for (const property of properties) {
+      const [name, , , isSet] = property;
       if (inversePropKey && name !== inversePropKey) continue;
-      const types: number[] = [type, ...(InheritanceDef[this.schema][type] ?? [])];
-      const referrers = await Promise.all(types.map((t) => this.readReferrers(t, position)));
-      let expressIDs = referrers.flatMap((r) => r.get(line.expressID));
-      if (!isSet) expressIDs = expressIDs.slice(0, 1);
+      const expressIDs = (await this.readInverse(property))(line.expressID);
       const values = flatten
         ? await this.getLines(expressIDs)
         : expressIDs.map((value) => ({ type: REF, value }));
       line[name] = isSet ? values : values[0] ?? null;
     }
+  }
+
+  /** Reads what is needed to find the lines that an inverse property of a line consists of */
+  private async readInverse([, type, position, isSet]: InverseProperty): Promise<InverseFinder> {
+    const types: number[] = [type, ...(InheritanceDef[this.schema][type] ?? [])];
+    const referrers = await Promise.all(types.map((t) => this.readReferrers(t, position)));
+    return (expressID) => {
+      const found = referrers.flatMap((r) => r.get(expressID));
+      return isSet ? found : found.slice(0, 1);
+    };
   }
 
   private readReferrers(type: number, position: number): Promise<Referrers> {
