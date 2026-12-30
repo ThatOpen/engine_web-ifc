@@ -89,7 +89,8 @@ export class Properties {
             let types = await this.getTypeProperties(modelID,elementID,false);
             let results: any[] = [];
             for (let t of types) {
-                for (let p of t.HasPropertySets) {
+                // HasPropertySets is optional
+                for (let p of t.HasPropertySets ?? []) {
                     results.push(await this.api.GetLine(modelID, p.value, recursive));
                 }
             }
