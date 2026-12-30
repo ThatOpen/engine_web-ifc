@@ -19,7 +19,24 @@ export function toLineObject(schema: number, raw: RawLineData): any {
   return line;
 }
 
-/** Options for `LineResolver.readAll` */
+/** Options for `IfcAPI.CreateIncrementalReader` */
+export interface IncrementalReaderOptions {
+  /**
+   * What `IncrementalReader.exportIndex` returned for the same file, to not read the whole file again. It is copied.
+   * Otherwise, how to index the file: `references` keeps what each line refers to, for `getReferences` and `collect`.
+   * That takes 4 bytes per line and 4 per reference, besides 20 bytes per line.
+   */
+  index?: Uint8Array | { references?: boolean };
+  /**
+   * Tells versions of the file apart, for example its modification date, ETag or hash. A new index keeps it. With a
+   * saved index it is optional: if given, it has to be the key that the index was created with.
+   */
+  key?: string;
+  /** See `LoaderSettings.ALLOW_INCOMPATIBLE_SCHEMA_ALIASES` */
+  ALLOW_INCOMPATIBLE_SCHEMA_ALIASES?: boolean;
+}
+
+/** Options for `IncrementalReader.readAll` */
 interface ReadAllOptions {
   /** Only lines of this type, not including subtypes */
   type?: number;
@@ -27,6 +44,23 @@ interface ReadAllOptions {
   raw?: boolean;
   /** Number of lines that are read, and in memory, together. 1000 if left out. */
   batchSize?: number;
+}
+
+/** Options for `IncrementalReader.getLines` and `getLine` */
+interface GetLinesOptions {
+  /**
+   * Replace the references in the lines by the lines they refer to, and so on in those. A line that is referred to more
+   * than once is the same object each time, so that lines that refer to each other can be flattened.
+   * All these lines are in memory together, which can be a large part of the file for a relation.
+   */
+  flatten?: boolean;
+  /**
+   * Add the inverse properties of the lines, such as `IsDecomposedBy`. The first use of a property reads all the lines
+   * of the types it comes from, to find what they refer to. This is kept for the next use.
+   */
+  inverse?: boolean;
+  /** With `inverse`, only add this inverse property */
+  inversePropKey?: string | null;
 }
 
 /** The part of the wasm module that parses lines without a model */
@@ -40,25 +74,94 @@ interface LineParser {
 }
 
 /**
- * Reads lines from a `LineIndex`, parsing only those asked for. The lines are the same as those of
- * `IfcAPI.GetLine`, without the need to open a model. Each call reads from the source, so it is much
- * faster to get many lines together than one at a time. Created by `IfcAPI.CreateLineResolver`.
+ * Reads lines from an IFC file without opening a model. Only an index of where each line is stays in memory, and lines
+ * are read and parsed when asked for. They are the same as those of `IfcAPI.GetLine`. Methods that return a promise
+ * read from the source, so it is much faster to get many lines together than one at a time. The others only use the
+ * index. Created by `IfcAPI.CreateIncrementalReader`.
  */
-export class LineResolver {
-  readonly index: LineIndex;
+export class IncrementalReader {
   /** Name of the schema of the file, as in its header */
   readonly schemaName: string;
+  private readonly index: LineIndex;
   private readonly schema: number;
   private readonly parser: LineParser;
   private readonly typeNames = new Map<number, string>();
   private readonly referrers = new Map<string, Promise<Referrers>>();
 
   /** @ignore */
-  constructor(index: LineIndex, schemaName: string, schema: number, parser: LineParser) {
+  constructor(
+    index: LineIndex,
+    { schemaName, schema, parser }: { schemaName: string; schema: number; parser: LineParser }
+  ) {
     this.index = index;
     this.schemaName = schemaName;
     this.schema = schema;
     this.parser = parser;
+  }
+
+  /**
+   * Gets the index of the file as bytes, to store it or to send it to a worker, and create a reader with it there: see
+   * `IncrementalReaderOptions.index`. Does not include the file.
+   */
+  exportIndex(): Uint8Array {
+    return this.index.save();
+  }
+
+  /** The key that the index was created with, if any, and whether it has what each line refers to */
+  get indexInfo(): { readonly key?: string; readonly references: boolean } {
+    return { key: this.index.key, references: this.index.hasReferences };
+  }
+
+  /** Number of lines, not counting header lines */
+  get size(): number {
+    return this.index.size;
+  }
+
+  /** Highest express ID, or 0 if there are no lines */
+  getMaxExpressID(): number {
+    return this.index.getMaxExpressID();
+  }
+
+  /** All express IDs, ascending. A view into the index: do not modify it. */
+  getAllLines(): Uint32Array {
+    return this.index.getAllLines();
+  }
+
+  /** Express IDs of the lines of a type, ascending. Does not include subtypes. */
+  getLineIDsWithType(type: number): number[] {
+    return this.index.getLineIDsWithType(type);
+  }
+
+  /**
+   * Express IDs of lines, in the order they have in the file
+   * @param type only the lines of this type, not including subtypes
+   */
+  getLineIDsInFileOrder(type?: number): Uint32Array {
+    return this.index.getLineIDsInFileOrder(type);
+  }
+
+  /** Type code of a line, or 0 if the file has no such line */
+  getLineType(expressID: number): number {
+    return this.index.getLineType(expressID);
+  }
+
+  /**
+   * Express IDs that a line refers to, in the order they have in the line. One that it refers to twice is there twice,
+   * and the file may not have a line for each. Empty if the file has no such line. A view into the index: do not modify it.
+   * @throws if the index was created without references
+   */
+  getReferences(expressID: number): Uint32Array {
+    return this.index.getReferences(expressID);
+  }
+
+  /** Byte range of a line in the source, or undefined if the file has no such line */
+  getLineRange(expressID: number): { offset: number; length: number } | undefined {
+    return this.index.getLineRange(expressID);
+  }
+
+  /** Reads the bytes of lines, as they are in the file, one after the other. Leaves out lines the file does not have. */
+  readLines(expressIDs: ArrayLike<number>): Promise<Uint8Array> {
+    return this.index.readLines(expressIDs);
   }
 
   /**
@@ -83,20 +186,13 @@ export class LineResolver {
   /**
    * Gets lines, as `IfcAPI.GetLine` does. They are not kept: to go through many lines, get some of them at a time.
    * @param expressIDs express IDs. That of a reference found in a line is its value, such as `wall.ObjectPlacement.value`.
-   * @param flatten replace the references in the lines by the lines they refer to, and so on in those. A line that
-   * is referred to more than once is the same object each time, so that lines that refer to each other can be flattened.
-   * All these lines are in memory together, which can be a large part of the file for a relation.
-   * @param inverse add the inverse properties of the lines, such as `IsDecomposedBy`. The first use of a property
-   * reads all the lines of the types it comes from, to find what they refer to. This is kept for the next use.
-   * @param inversePropKey only add this inverse property
+   * @param options see `GetLinesOptions`
    * @returns one element per express ID, undefined where the file has no such line
    * @throws if the type of a line is not in the schema of the file
    */
   async getLines(
     expressIDs: number[],
-    flatten = false,
-    inverse = false,
-    inversePropKey: string | null = null
+    { flatten = false, inverse = false, inversePropKey = null }: GetLinesOptions = {}
   ): Promise<any[]> {
     const raw = await this.getRawLinesData(expressIDs);
     const lines = raw.map((line) => line && toLineObject(this.schema, line));
@@ -108,18 +204,11 @@ export class LineResolver {
   /**
    * Gets a line, as `IfcAPI.GetLine` does, or undefined if the file has no such line
    * @param expressID see `getLines`
-   * @param flatten see `getLines`
-   * @param inverse see `getLines`
-   * @param inversePropKey see `getLines`
+   * @param options see `GetLinesOptions`
    * @throws if the type of the line is not in the schema of the file
    */
-  async getLine(
-    expressID: number,
-    flatten = false,
-    inverse = false,
-    inversePropKey: string | null = null
-  ): Promise<any> {
-    return (await this.getLines([expressID], flatten, inverse, inversePropKey))[0];
+  async getLine(expressID: number, options?: GetLinesOptions): Promise<any> {
+    return (await this.getLines([expressID], options))[0];
   }
 
   /**
@@ -175,7 +264,7 @@ export class LineResolver {
    * A relation brings in all its members: to leave some out, start from those of its references that are wanted.
    * @param expressIDs lines to start from, in any order
    * @returns the lines, without those that the file does not have
-   * @throws if the index was created without the `references` option
+   * @throws if the index was created without references
    */
   collect(expressIDs: Iterable<number>): LineSet {
     const found = new LineSet(this.index);

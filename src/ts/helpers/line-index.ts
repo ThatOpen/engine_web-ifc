@@ -39,6 +39,14 @@ interface LineScanner {
   ): number;
 }
 
+/** Where a line is, and what it is */
+interface LinePosition {
+  expressID: number;
+  type: number;
+  offset: number;
+  length: number;
+}
+
 /** Positions of lines, one per slot, in columns that grow together. */
 class LineColumns {
   count = 0;
@@ -55,7 +63,7 @@ class LineColumns {
     this.lengths = new Uint32Array(capacity);
   }
 
-  push(expressID: number, type: number, offset: number, length: number) {
+  push({ expressID, type, offset, length }: LinePosition) {
     if (this.count === this.expressIDs.length) this.resize(Math.ceil(this.count * 1.5));
     this.expressIDs[this.count] = expressID;
     this.types[this.count] = type;
@@ -139,7 +147,12 @@ function sortLines(
   const result = new LineColumns(kept.length);
   let size = 0;
   for (const line of kept) {
-    result.push(ids[line], lines.types[line], lines.offsets[line], lines.lengths[line]);
+    result.push({
+      expressID: ids[line],
+      type: lines.types[line],
+      offset: lines.offsets[line],
+      length: lines.lengths[line],
+    });
     if (references) size += references.get(line).length;
   }
   if (!references) return { lines: result };
@@ -206,17 +219,31 @@ export class LineSet implements Iterable<number> {
   }
 }
 
-/** Options for `IfcAPI.CreateLineIndex` */
-export interface LineIndexOptions {
+interface CreateOptions {
   /** Keep what each line refers to, for `LineIndex.getReferences`. Takes 4 bytes per line and 4 per reference. */
   references?: boolean;
   /** Tells versions of the source apart, for example its modification date, ETag or hash. Kept in the index. */
   key?: string;
+  /** Bytes to read at a time while indexing. More are read if a line is longer than that. */
+  partSize?: number;
+}
+
+/** What an index is made of */
+interface LineIndexParts {
+  source: LineSource;
+  /** bytes in the source */
+  sourceSize: number;
+  lines: LineColumns;
+  header: Uint8Array;
+  headerRanges: LineRange[];
+  key?: string;
+  references?: LineReferences;
 }
 
 /**
  * Where each line of an IFC file is, so that lines can be read when needed instead of holding the
- * file in memory. Takes 20 bytes per line, without references. Created by `IfcAPI.CreateLineIndex`, or from a saved index by `load`.
+ * file in memory. Takes 20 bytes per line, without references. Created by `create`, or from a saved index by `load`.
+ * Not part of the public API: `IncrementalReader` gives what users need of it.
  */
 export class LineIndex {
   /** The header lines of the file: FILE_DESCRIPTION, FILE_NAME and FILE_SCHEMA, one after the other */
@@ -230,15 +257,7 @@ export class LineIndex {
   private readonly references?: LineReferences;
   private readonly reader: PagedReader;
 
-  private constructor(
-    source: LineSource,
-    sourceSize: number,
-    lines: LineColumns,
-    header: Uint8Array,
-    headerRanges: LineRange[],
-    key: string | undefined,
-    references?: LineReferences
-  ) {
+  private constructor({ source, sourceSize, lines, header, headerRanges, key, references }: LineIndexParts) {
     this.key = key;
     this.header = header;
     this.headerRanges = headerRanges;
@@ -248,15 +267,14 @@ export class LineIndex {
     this.reader = new PagedReader(source);
   }
 
-  /** @ignore */
+  /** Creates an index by reading the whole file once, in parts */
   static async create(
     source: LineSource,
     scanner: LineScanner,
-    options: LineIndexOptions = {},
-    partSize = PART_SIZE
+    { key, references: keepReferences = false, partSize = PART_SIZE }: CreateOptions = {}
   ): Promise<LineIndex> {
     const lines = new LineColumns(4096);
-    const references = options.references ? new LineReferences(4096, 4096) : undefined;
+    const references = keepReferences ? new LineReferences(4096, 4096) : undefined;
     let header = new Uint8Array(0);
     const headerRanges: LineRange[] = [];
     /** what was read but not used yet, which starts at `offset` */
@@ -277,7 +295,7 @@ export class LineIndex {
             headerRanges.push({ offset: offset + offsets[i], length: lengths[i] });
           } else if (expressIDs[i] !== 0) {
             references?.set(lines.count, ids.subarray(start, start + counts[i]));
-            lines.push(expressIDs[i], type, offset + offsets[i], lengths[i]);
+            lines.push({ expressID: expressIDs[i], type, offset: offset + offsets[i], length: lengths[i] });
           }
         }
       });
@@ -288,22 +306,28 @@ export class LineIndex {
       size = Math.max(partSize, part.byteLength);
     }
     const result = sortLines(lines, references);
-    return new LineIndex(source, offset + part.byteLength, result.lines, header, headerRanges, options.key, result.references);
+    return new LineIndex({
+      ...result,
+      source,
+      sourceSize: offset + part.byteLength,
+      header,
+      headerRanges,
+      key,
+    });
   }
 
   /**
-   * Creates an index from what `save` returned, without reading the whole file again. Does not need
-   * `IfcAPI.Init`.
+   * Creates an index from what `save` returned, without reading the whole file again.
    *
    * Checks that the source has the size and the header lines, which include the time stamp of the file, that it
    * had when it was indexed. This does not find every change: use a key for a source that may be edited in place.
-   * @param source the file that was indexed, see `IfcAPI.CreateLineIndex`
+   * @param source the file that was indexed, a Blob or a callback
    * @param data what `save` returned. It is copied.
-   * @param key has to be the key that the index was created with. Not checked if left out.
+   * @param options.key has to be the key that the index was created with. Not checked if left out.
    * @throws if the data is damaged or in the format of another version, or if the source is not the file that was indexed.
-   * Use `IfcAPI.CreateLineIndex` then.
+   * Use `create` then.
    */
-  static async load(source: LineSource, data: Uint8Array, key?: string): Promise<LineIndex> {
+  static async load(source: LineSource, data: Uint8Array, { key }: { key?: string } = {}): Promise<LineIndex> {
     // a copy is aligned, as the columns have to be
     const bytes = new Uint8Array(data);
     if (SIGNATURE.some((byte, i) => bytes[i] !== byte)) throw new Error("Not a line index");
@@ -346,7 +370,7 @@ export class LineIndex {
       references.ids = new Uint32Array(bytes.buffer, startsStart + (count + 1) * 4, referenceCount);
     }
     const header = bytes.subarray(headerStart, keyStart);
-    const index = new LineIndex(source, sourceSize, lines, header, headerRanges, savedKey, references);
+    const index = new LineIndex({ source, sourceSize, lines, header, headerRanges, key: savedKey, references });
     await index.checkSource(source);
     return index;
   }
@@ -420,7 +444,7 @@ export class LineIndex {
    * @throws if the index was created without the `references` option
    */
   getReferences(expressID: number): Uint32Array {
-    if (!this.references) throw new Error("The line index has no references: create it with { references: true }");
+    if (!this.references) throw new Error("The line index has no references: create the reader with { index: { references: true } }");
     const i = this.find(expressID);
     return i === -1 ? new Uint32Array(0) : this.references.get(i);
   }

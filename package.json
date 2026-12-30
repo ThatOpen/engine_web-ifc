@@ -25,7 +25,7 @@
     "setup-env": "emsdk_env",
     "setup-mingw": "mingw-get instal msys-make gettext",
     "build-release": "npm run build-wasm-release && npm run build-api && npm run build-cleanup",
-    "build-cleanup": "rimraf dist/helpers/log.ts && rimraf dist/helpers/properties.ts && rimraf dist/helpers/line-index.ts && rimraf dist/helpers/line-reader.ts && rimraf dist/helpers/line-resolver.ts && rimraf dist/web-ifc-api.ts && rimraf dist/ifc-schema.ts",
+    "build-cleanup": "rimraf dist/helpers/log.ts && rimraf dist/helpers/properties.ts && rimraf dist/helpers/line-index.ts && rimraf dist/helpers/line-reader.ts && rimraf dist/helpers/incremental-reader.ts && rimraf dist/web-ifc-api.ts && rimraf dist/ifc-schema.ts",
     "build-debug": "npm run build-wasm-debug && npm run build-api && npm run build-cleanup",
     "copy-to-dist": "make-dir dist && cpy \"src/cpp/build_wasm/*.js\" dist &&  cpy \"src/cpp/build_wasm/*.wasm\" dist && cp ./LICENSE.md ./LICENSE.manifold.txt ./dist",
     "copy-debug-to-dist": "make-dir dist && cpy \"src/cpp/build_wasm_debug/*.js\" dist &&  cpy \"src/cpp/build_wasm_debug/*.wasm\" dist && cp ./LICENSE.md ./LICENSE.manifold.txt ./dist",
@@ -65,7 +65,7 @@
     "helpers/log.d.ts",
     "helpers/line-index.d.ts",
     "helpers/line-reader.d.ts",
-    "helpers/line-resolver.d.ts",
+    "helpers/incremental-reader.d.ts",
     "web-ifc-mt.worker.js",
     "LICENSE.md",
     "LICENSE.manifold.txt"

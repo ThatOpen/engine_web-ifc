@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, IFCRELAGGREGATES, IFCSTYLEDITEM, IfcAPI, LineResolver, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
+import { FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA, IFCRELAGGREGATES, IFCSTYLEDITEM, IFCWALL, IfcAPI, IncrementalReader, IncrementalReaderOptions, LogLevel, ModelLoadCallback } from '../../dist/web-ifc-api-node.js';
 
 const file = (lines: string[], schema = "FILE_SCHEMA(('IFC4'));") => new TextEncoder().encode(
 	`ISO-10303-21;HEADER;FILE_DESCRIPTION(('a;b'),'2;1');FILE_NAME('caf\\X2\\00E9\\X0\\','',(''),(''),'','','');${schema}ENDSEC;DATA;${lines.join("\n")}ENDSEC;END-ISO-10303-21;`);
@@ -8,7 +8,7 @@ const file = (lines: string[], schema = "FILE_SCHEMA(('IFC4'));") => new TextEnc
 const callback = (bytes: Uint8Array): ModelLoadCallback => (offset, size) => bytes.subarray(offset, offset + size);
 
 let ifcApi: IfcAPI;
-const resolver = async (bytes: Uint8Array) => ifcApi.CreateLineResolver(await ifcApi.CreateLineIndex(callback(bytes)));
+const createReader = (bytes: Uint8Array, options?: IncrementalReaderOptions) => ifcApi.CreateIncrementalReader(callback(bytes), options);
 
 beforeAll(async () => {
 	ifcApi = new IfcAPI();
@@ -16,10 +16,10 @@ beforeAll(async () => {
 	ifcApi.SetLogLevel(LogLevel.LOG_LEVEL_OFF);
 });
 
-/** The model decides what a line is: the resolver has to give the same objects. */
-async function expectSameAsModel(lines: LineResolver, bytes: Uint8Array) {
+/** The model decides what a line is: the reader has to give the same objects. */
+async function expectSameAsModel(lines: IncrementalReader, bytes: Uint8Array) {
 	const modelID = ifcApi.OpenModel(bytes);
-	const ids = Array.from(lines.index.getAllLines());
+	const ids = Array.from(lines.getAllLines());
 	const different: number[] = [];
 	// in groups, as the raw data of a whole model does not fit in memory comfortably
 	for (let i = 0; i < ids.length; i += 1000) {
@@ -38,7 +38,7 @@ async function expectSameAsModel(lines: LineResolver, bytes: Uint8Array) {
 	return modelID;
 }
 
-describe('LineResolver', () => {
+describe('IncrementalReader', () => {
 	const values = [
 		"#1=IFCPROPERTYSINGLEVALUE('it''s;\\X2\\00E9\\X0\\ \\S\\'',$,IFCLABEL('a'),$);",
 		"#2=IFCPROPERTYSINGLEVALUE('n',$,IFCREAL(-1.5E-3),#9);",
@@ -51,7 +51,7 @@ describe('LineResolver', () => {
 
 	test('gives the lines GetLine gives', async () => {
 		const bytes = file(values);
-		const lines = await resolver(bytes);
+		const lines = await createReader(bytes);
 		const modelID = await expectSameAsModel(lines, bytes);
 		const ids = [1, 2, 3, 4, 5, 6, 7];
 		expect(await lines.getLines(ids)).toEqual(ids.map((id) => ifcApi.GetLine(modelID, id)));
@@ -64,7 +64,7 @@ describe('LineResolver', () => {
 	});
 
 	test('gives undefined in place of lines the file does not have', async () => {
-		const lines = await resolver(file(values));
+		const lines = await createReader(file(values));
 		expect(await lines.getLine(99)).toBeUndefined();
 		expect((await lines.getLines([99, 2, 98, 1, 2])).map((line) => line?.expressID)).toEqual([undefined, 2, undefined, 1, 2]);
 		expect(await lines.getLines([])).toEqual([]);
@@ -72,34 +72,34 @@ describe('LineResolver', () => {
 
 	test('reads the last of the lines that share an ID, and an ID that precedes another statement', async () => {
 		const bytes = file(["#1=IFCLABEL('first');", "#1=IFCPERSON('last',$,$,$,$,$,$,$);", "#5;", "#6=IFCPERSON('b',$,$,$,$,$,$,$);"]);
-		ifcApi.CloseModel(await expectSameAsModel(await resolver(bytes), bytes));
+		ifcApi.CloseModel(await expectSameAsModel(await createReader(bytes), bytes));
 	});
 
 	test('throws for a type that is not in the schema, as GetLine does', async () => {
-		const lines = await resolver(file(["#1=IFCNOTATYPE($);"]));
+		const lines = await createReader(file(["#1=IFCNOTATYPE($);"]));
 		await expect(lines.getLine(1)).rejects.toThrow();
 	});
 
 	test('throws if the source changed since it was indexed', async () => {
 		const bytes = file(values);
-		const lines = await resolver(bytes);
+		const lines = await createReader(bytes);
 		bytes.fill(32);
 		await expect(lines.getLine(1)).rejects.toThrow("#1 is not where it was indexed");
 	});
 
 	test.each([["no schema", ""], ["an unknown schema", "FILE_SCHEMA(('AP214'));"]])('rejects a file with %s', async (_name, schema) => {
-		await expect(resolver(file(values, schema))).rejects.toThrow(/schema/i);
+		await expect(createReader(file(values, schema))).rejects.toThrow(/schema/i);
 	});
 
 	test('gives the names of types', async () => {
-		const lines = await resolver(file(["#1=IFCWALL($);", "#2=IFCSLAB($);", "#3=IFCNOTATYPE($);"]));
+		const lines = await createReader(file(["#1=IFCWALL($);", "#2=IFCSLAB($);", "#3=IFCNOTATYPE($);"]));
 		expect([1, 2, 3, 4, 1].map((id) => lines.getLineTypeName(id))).toEqual(["IFCWALL", "IFCSLAB", undefined, undefined, "IFCWALL"]);
 		expect(lines.getTypeCode("IFCRELAGGREGATES")).toBe(IFCRELAGGREGATES);
 		expect(lines.getTypeCode("IfcRelAggregates")).toBe(IFCRELAGGREGATES);
 	});
 
 	test('follows references', async () => {
-		const lines = await resolver(file([
+		const lines = await createReader(file([
 			"#1=IFCAXIS2PLACEMENT3D(#2,$,#99);",
 			"#2=IFCCARTESIANPOINT((1.,2.,3.));",
 			"#4=IFCLOCALPLACEMENT(#4,#1);",
@@ -116,17 +116,79 @@ describe('LineResolver', () => {
 
 	test('keeps what refers to lines until it is cleared', async () => {
 		const bytes = file(["#1=IFCWALL($);", "#2=IFCRELAGGREGATES($,$,$,$,#1,(#3));", "#3=IFCSLAB($);"]);
-		const lines = await resolver(bytes);
-		const readLines = jest.spyOn(lines.index, "readLines");
+		const lines = await createReader(bytes);
+		const readLines = jest.spyOn(lines["index"], "readLines");
 		const count = async () => {
 			readLines.mockClear();
-			expect((await lines.getLine(1, false, true, "IsDecomposedBy")).IsDecomposedBy).toEqual([{ type: 5, value: 2 }]);
+			expect((await lines.getLine(1, { inverse: true, inversePropKey: "IsDecomposedBy" })).IsDecomposedBy).toEqual([{ type: 5, value: 2 }]);
 			return readLines.mock.calls.length;
 		};
 		expect(await count()).toBe(2);
 		expect(await count()).toBe(1); // only the line itself
 		lines.clear();
 		expect(await count()).toBe(2);
+	});
+
+	test('answers from the index without reading the file', async () => {
+		const bytes = file(["#9=IFCWALL(#1,#1);", "#1=IFCSLAB($);", "#5=IFCWALL(#7);"]);
+		let reads = 0;
+		const lines = await ifcApi.CreateIncrementalReader((offset, size) => { reads++; return callback(bytes)(offset, size); }, { index: { references: true } });
+		reads = 0;
+		expect(lines.size).toBe(3);
+		expect(lines.getMaxExpressID()).toBe(9);
+		expect(Array.from(lines.getAllLines())).toEqual([1, 5, 9]);
+		expect(lines.getLineIDsWithType(IFCWALL)).toEqual([5, 9]);
+		expect(Array.from(lines.getLineIDsInFileOrder())).toEqual([9, 1, 5]);
+		expect(Array.from(lines.getLineIDsInFileOrder(IFCWALL))).toEqual([9, 5]);
+		expect([9, 2].map((id) => lines.getLineType(id))).toEqual([IFCWALL, 0]);
+		expect(Array.from(lines.getReferences(9))).toEqual([1, 1]);
+		expect([...lines.collect([9])]).toEqual([1, 9]);
+		const { offset, length } = lines.getLineRange(1)!;
+		expect(Buffer.from(bytes.subarray(offset, offset + length)).toString()).toBe("#1=IFCSLAB($);");
+		expect(lines.getLineRange(2)).toBeUndefined();
+		expect(reads).toBe(0);
+		expect(Buffer.from(await lines.readLines([5, 2, 9])).toString()).toBe("#5=IFCWALL(#7);#9=IFCWALL(#1,#1);");
+	});
+
+	describe('a saved index', () => {
+		const bytes = file(values);
+		const ids = [1, 2, 3, 4, 5, 6, 7];
+
+		test('gives the same lines, without reading the whole file', async () => {
+			const long = file([...values, `#10=IFCPERSON('${"a".repeat(1000000)}',$,$,$,$,$,$,$);`]);
+			const first = await createReader(long, { index: { references: true } });
+			let read = 0;
+			const source: ModelLoadCallback = (offset, size) => { const part = callback(long)(offset, size); read += part.length; return part; };
+			const second = await ifcApi.CreateIncrementalReader(source, { index: first.exportIndex() });
+			expect(await second.getLines(ids, { flatten: true, inverse: true })).toEqual(await first.getLines(ids, { flatten: true, inverse: true }));
+			expect([...second.collect([7])]).toEqual([...first.collect([7])]);
+			expect(read).toBeLessThan(long.length / 4);
+			expect(Buffer.compare(second.exportIndex(), first.exportIndex())).toBe(0);
+		});
+
+		test('tells how it was created', async () => {
+			for (const key of [undefined, "etag"]) for (const references of [false, true]) {
+				const { indexInfo, exportIndex } = await createReader(bytes, { index: { references }, key }).then((lines) => ({ indexInfo: lines.indexInfo, exportIndex: () => lines.exportIndex() }));
+				expect(indexInfo).toEqual({ key, references });
+				expect((await createReader(bytes, { index: exportIndex() })).indexInfo).toEqual(indexInfo);
+			}
+			expect((await createReader(bytes)).indexInfo).toEqual({ key: undefined, references: false });
+		});
+
+		test('is refused for another file, or another key if one is given', async () => {
+			const index = (await createReader(bytes, { key: "a" })).exportIndex();
+			await expect(createReader(file(values.slice(1)), { index })).rejects.toThrow("not the file that was indexed");
+			await expect(createReader(bytes, { index, key: "b" })).rejects.toThrow("not the file that was indexed");
+			expect((await createReader(bytes, { index, key: "a" })).size).toBe(7);
+			expect((await createReader(bytes, { index })).size).toBe(7);
+			await expect(createReader(bytes, { index: new Uint8Array(0) })).rejects.toThrow("Not a line index");
+		});
+	});
+
+	test('can refuse schemas that are read as another one', async () => {
+		const bytes = file(values, "FILE_SCHEMA(('IFC4X3_RC4'));");
+		expect((await createReader(bytes)).schemaName).toBe("IFC4X3_RC4");
+		await expect(createReader(bytes, { ALLOW_INCOMPATIBLE_SCHEMA_ALIASES: false })).rejects.toThrow("Unsupported Schema");
 	});
 
 	describe('readAll', () => {
@@ -138,30 +200,30 @@ describe('LineResolver', () => {
 		};
 
 		test('gives all lines in the order of the file, whatever the size of a batch', async () => {
-			const lines = await resolver(file(content.filter((line) => !line.includes("NOTATYPE"))));
+			const lines = await createReader(file(content.filter((line) => !line.includes("NOTATYPE"))));
 			const expected = await lines.getLines([3, 1, 2, 9]);
 			for (const batchSize of [undefined, 1, 2.5, 4, 100, Infinity]) expect(await read(lines.readAll({ batchSize }))).toEqual(expected);
-			expect(await read((await resolver(file([]))).readAll())).toEqual([]);
+			expect(await read((await createReader(file([]))).readAll())).toEqual([]);
 			for (const batchSize of [0, -1, NaN]) await expect(read(lines.readAll({ batchSize }))).rejects.toThrow("batchSize");
 		});
 
 		test('gives the lines of a type, and raw data', async () => {
-			const lines = await resolver(file(content));
+			const lines = await createReader(file(content));
 			const [wall] = await lines.getLines([3]);
 			expect(await read(lines.readAll({ type: wall.type }))).toEqual(await lines.getLines([3, 2]));
 			expect(await read(lines.readAll({ raw: true }))).toEqual(await lines.getRawLinesData([3, 1, 7, 2, 9]));
 		});
 
 		test('gives the lines before one that is not in the schema', async () => {
-			const lines = await resolver(file(content));
+			const lines = await createReader(file(content));
 			const found: number[] = [];
 			await expect((async () => { for await (const line of lines.readAll()) found.push(line.expressID); })()).rejects.toThrow();
 			expect(found).toEqual([3, 1]);
 		});
 
 		test('only reads the lines that are asked for', async () => {
-			const lines = await resolver(file(content));
-			const readLines = jest.spyOn(lines.index, "readLines");
+			const lines = await createReader(file(content));
+			const readLines = jest.spyOn(lines["index"], "readLines");
 			const all = lines.readAll({ batchSize: 2 });
 			expect(readLines).not.toHaveBeenCalled();
 			for await (const line of all) if (line.expressID === 1) break;
@@ -180,55 +242,55 @@ describe('LineResolver', () => {
 			"#7=IFCPROPERTYSINGLEVALUE('n',$,IFCLABEL('a'),$);",
 			"#8=IFCBSPLINESURFACE(1,1,((#2,#2),(#2,#2)),.UNSPECIFIED.,.F.,.F.,.F.);",
 		]);
-		const lines = await resolver(bytes);
+		const lines = await createReader(bytes);
 		const modelID = ifcApi.OpenModel(bytes);
 		const ids = [1, 2, 3, 4, 5, 6, 7, 8];
-		expect(await lines.getLines([...ids, 97], true)).toEqual([...ids.map((id) => ifcApi.GetLine(modelID, id, true)), undefined]);
+		expect(await lines.getLines([...ids, 97], { flatten: true })).toEqual([...ids.map((id) => ifcApi.GetLine(modelID, id, true)), undefined]);
 		ifcApi.CloseModel(modelID);
 
 		// one object per line, however often it is referred to
-		const placement = await lines.getLine(4, true);
+		const placement = await lines.getLine(4, { flatten: true });
 		expect(placement.RelativePlacement).toBe(placement.PlacementRelTo.RelativePlacement);
 	});
 
 	test('flattens lines that refer to each other', async () => {
-		const lines = await resolver(file(["#1=IFCLOCALPLACEMENT(#2,$);", "#2=IFCLOCALPLACEMENT(#1,$);"]));
-		const second = (await lines.getLine(1, true)).PlacementRelTo;
+		const lines = await createReader(file(["#1=IFCLOCALPLACEMENT(#2,$);", "#2=IFCLOCALPLACEMENT(#1,$);"]));
+		const second = (await lines.getLine(1, { flatten: true })).PlacementRelTo;
 		expect(second.expressID).toBe(2);
 		expect(second.PlacementRelTo.PlacementRelTo).toBe(second);
 	});
 
 	test('stops at lines that refer to themselves, directly or through others', async () => {
-		const lines = await resolver(file([
+		const lines = await createReader(file([
 			"#1=IFCLOCALPLACEMENT(#1,$);",
 			"#2=IFCLOCALPLACEMENT(#3,$);", "#3=IFCLOCALPLACEMENT(#4,$);", "#4=IFCLOCALPLACEMENT(#2,$);",
 			"#5=IFCLOCALPLACEMENT(#2,$);",
 			"#6=IFCPOLYLINE((#7,#6,#7));", "#7=IFCPOLYLINE((#6,#7));",
 		]));
-		const readLines = jest.spyOn(lines.index, "readLines");
+		const readLines = jest.spyOn(lines["index"], "readLines");
 		for (const id of [1, 2, 5, 6]) {
 			readLines.mockClear();
-			await lines.getLine(id, true);
+			await lines.getLine(id, { flatten: true });
 			// each line once, and the first one again if others refer to it
 			const read = readLines.mock.calls.flatMap(([ids]) => Array.from(ids));
 			expect(read.slice(1)).toEqual([...new Set(read.slice(1))]);
-			await lines.getLine(id, true, true);
+			await lines.getLine(id, { flatten: true, inverse: true });
 		}
-		const self = (await lines.getLine(1, true)).PlacementRelTo;
+		const self = (await lines.getLine(1, { flatten: true })).PlacementRelTo;
 		expect(self.PlacementRelTo).toBe(self);
-		const third = (await lines.getLine(5, true)).PlacementRelTo;
+		const third = (await lines.getLine(5, { flatten: true })).PlacementRelTo;
 		expect(third.PlacementRelTo.PlacementRelTo.PlacementRelTo).toBe(third);
-		const list = (await lines.getLine(6, true)).Points[0];
+		const list = (await lines.getLine(6, { flatten: true })).Points[0];
 		expect(list.Points[1]).toBe(list);
 	});
 
 	test('keeps the values in a list that also has references', async () => {
-		const lines = await resolver(file([
+		const lines = await createReader(file([
 			"#1=IFCTRIMMEDCURVE(#2,(#3,IFCPARAMETERVALUE(3.5)),(IFCPARAMETERVALUE(2.),#3),.T.,.CARTESIAN.);",
 			"#2=IFCLINE(#3,$);",
 			"#3=IFCCARTESIANPOINT((1.,2.));",
 		]));
-		const curve = await lines.getLine(1, true);
+		const curve = await lines.getLine(1, { flatten: true });
 		expect(curve.Trim1.map((t: any) => t.expressID ?? t.value)).toEqual([3, 3.5]);
 		expect(curve.Trim2.map((t: any) => t.expressID ?? t.value)).toEqual([2, 3]);
 	});
@@ -248,7 +310,7 @@ describe('LineResolver', () => {
 			"#12=IFCRELAGGREGATES('',$,$,$,#1,(#6,#7,#6));",
 		]);
 		const sorted = (ids: Iterable<number>) => [...ids].sort((a, b) => a - b);
-		const withReferences = async () => ifcApi.CreateLineResolver(await ifcApi.CreateLineIndex(callback(bytes), { references: true }));
+		const withReferences = () => createReader(bytes, { index: { references: true } });
 
 		test('collects the lines that lines need', async () => {
 			const lines = await withReferences();
@@ -259,7 +321,7 @@ describe('LineResolver', () => {
 		test('collects the same lines whatever their order in the file and in the call', async () => {
 			const content = ["#1=IFCWALL(#5,#3);", "#2=IFCWALL(#3);", "#3=IFCWALL(#4);", "#4=IFCWALL($);", "#5=IFCWALL(#2);", "#6=IFCWALL(#1);"];
 			for (const order of [content, [...content].reverse(), [3, 0, 5, 2, 4, 1].map((i) => content[i])]) {
-				const lines = ifcApi.CreateLineResolver(await ifcApi.CreateLineIndex(callback(file(order)), { references: true }));
+				const lines = await createReader(file(order), { index: { references: true } });
 				for (const ids of [[1, 2], [2, 1], new Set([4, 1])]) expect(sorted(lines.collect(ids))).toEqual([1, 2, 3, 4, 5]);
 			}
 		});
@@ -277,17 +339,17 @@ describe('LineResolver', () => {
 
 		test('collects many lines, also when they refer to each other', async () => {
 			const content = Array.from({ length: 100 }, (_, i) => `#${3 * i + 1}=IFCWALL(#${3 * ((i + 7) % 100) + 1});`);
-			const lines = ifcApi.CreateLineResolver(await ifcApi.CreateLineIndex(callback(file(content)), { references: true }));
+			const lines = await createReader(file(content), { index: { references: true } });
 			expect([...lines.collect([1])]).toEqual(Array.from({ length: 100 }, (_, i) => 3 * i + 1));
 		});
 
 		test('collects only with references in the index', async () => {
-			const lines = await resolver(bytes);
+			const lines = await createReader(bytes);
 			expect(() => lines.collect([1])).toThrow("references: true");
 		});
 
 		test('finds the lines that refer to lines', async () => {
-			const lines = await resolver(bytes);
+			const lines = await createReader(bytes);
 			expect(await lines.getReferrers([7, 8, 1], IFCSTYLEDITEM, 0)).toEqual([11, 10]);
 			expect(await lines.getReferrers([12, 8], IFCSTYLEDITEM, 1)).toEqual([10, 11]);
 			expect(await lines.getReferrers([6, 7], IFCRELAGGREGATES, 5)).toEqual([12]);
@@ -311,29 +373,26 @@ describe('LineResolver', () => {
 		const ids = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11];
 
 		test.each([[false, null], [true, null], [false, 'IsDecomposedBy'], [true, 'HasAssociations']])('are those of GetLine: flatten %s, only %s', async (flatten, key) => {
-			const lines = await resolver(bytes);
+			const lines = await createReader(bytes);
 			const modelID = ifcApi.OpenModel(bytes);
 			const expected = ids.map((id) => ifcApi.GetLine(modelID, id, flatten, true, key));
-			expect(await lines.getLines(ids, flatten, true, key)).toEqual(expected);
-			expect(await lines.getLine(3, flatten, true, key)).toEqual(expected[2]);
+			expect(await lines.getLines(ids, { flatten, inverse: true, inversePropKey: key })).toEqual(expected);
+			expect(await lines.getLine(3, { flatten, inverse: true, inversePropKey: key })).toEqual(expected[2]);
 			ifcApi.CloseModel(modelID);
 		});
 
 		test('read the lines they come from once', async () => {
-			let reads = 0;
-			const index = await ifcApi.CreateLineIndex(callback(bytes));
-			const readLines = index.readLines.bind(index);
-			index.readLines = (expressIDs) => { reads++; return readLines(expressIDs); };
-			const lines = ifcApi.CreateLineResolver(index);
-			await lines.getLines([1, 2, 3], false, true);
-			reads = 0;
-			expect((await lines.getLine(3, false, true)).IsDecomposedBy.map((r: any) => r.value)).toEqual([9, 5]);
-			expect(reads).toBe(1); // line 3 itself
+			const lines = await createReader(bytes);
+			const readLines = jest.spyOn(lines["index"], "readLines");
+			await lines.getLines([1, 2, 3], { inverse: true });
+			readLines.mockClear();
+			expect((await lines.getLine(3, { inverse: true })).IsDecomposedBy.map((r: any) => r.value)).toEqual([9, 5]);
+			expect(readLines).toHaveBeenCalledTimes(1); // line 3 itself
 		});
 	});
 
 	test.each(["dental_clinic.ifc", "ISSUE_034_HouseZ.ifc", "KIT-Simple-Road-Test-Web-IFC4x3_RC2.ifc"])('matches the model on every line of %s', async (name) => {
 		const bytes = fs.readFileSync(path.join(__dirname, '../ifcfiles/public', name));
-		ifcApi.CloseModel(await expectSameAsModel(await resolver(bytes), bytes));
+		ifcApi.CloseModel(await expectSameAsModel(await createReader(bytes), bytes));
 	});
 });
