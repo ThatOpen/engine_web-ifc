@@ -2237,9 +2237,9 @@ human-signals@^2.1.0:
   integrity sha512-B4FFZ6q/T2jhhksgkbEW3HBvWIfDW85snkQgawt07S7J5QXTk6BkNV+0yAeZrM5QpMAdYlocGoljn0sJ/WQkFw==
 
 iconv-lite@~0.4.24:
-  version "0.4.24"
-  resolved "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.4.24.tgz"
-  integrity sha512-v3MXnZAcvnywkTUEZomIActle7RXXeedOR31wwl7VlyoXO4Qi9arvSenNQWne1TcRwhCL1HwLI21bEqdpj8/rA==
+  version "0.4.25"
+  resolved "https://registry.yarnpkg.com/iconv-lite/-/iconv-lite-0.4.25.tgz#095a9d22346e6d0dd4702dad76ae86aefbf65209"
+  integrity sha512-bI+u9Za6N0gnK0qZj9thpIsrz2lI9Ts6118KzCH38OJcJxxdodByB1J/WaVVN6+4uENWCPBFGeXAUu3fKXWnhA==
   dependencies:
     safer-buffer ">= 2.1.2 < 3"
 
