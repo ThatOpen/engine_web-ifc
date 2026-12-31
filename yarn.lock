@@ -449,9 +449,9 @@
     wrap-ansi-cjs "npm:wrap-ansi@^7.0.0"
 
 "@isaacs/nonrecursive-glob-match@^1.1.13":
-  version "1.1.13"
-  resolved "https://registry.yarnpkg.com/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.13.tgz#ad11b1bca9c5c8b7d7e452258bf4be15a8f50f43"
-  integrity sha512-ap2HdFYRGVOtvlEWco4U6rroKG8eFIjVCZPggbCBzctGQ/b/U6AFpfYiQazEkpo7aHxf6e7rJjjuRttbcgCylQ==
+  version "1.1.14"
+  resolved "https://registry.yarnpkg.com/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.14.tgz#9e00a89a7b2e5a6c961d438708c6bee4e174cee9"
+  integrity sha512-eqjzNmPw1AyLqUOgS+CPLPCYk05vmZ1yXZeUg+Mv0Fg2YTCtPWVT87/Mf9Ybmhdvp4MSpUQofsme45w6pj+p9Q==
 
 "@istanbuljs/load-nyc-config@^1.0.0":
   version "1.1.0"
