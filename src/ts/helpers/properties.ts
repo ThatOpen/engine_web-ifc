@@ -263,7 +263,7 @@ export class Properties {
 	private async setItemProperties(modelID: number, elementID: number|number[], propID: number|number[], propsName: pName) {
 		if (!Array.isArray(elementID)) elementID = [elementID];
 		if (!Array.isArray(propID)) propID = [propID];
-		let foundRel = 0;
+		const missing = new Set(propID);
 		const rels: any[] = [];
 		const elements: any[] = [];
 		for(const elID of elementID) {
@@ -273,16 +273,18 @@ export class Properties {
 		}
 		if (elements.length < 1) return false;
 		const relations = this.api.GetLineIDsWithType(modelID, propsName.name);
-		for (let i = 0; i < relations.size(); ++i) {
+		for (let i = 0; i < relations.size() && missing.size > 0; ++i) {
 			const rel = await this.api.GetLine(modelID, relations.get(i));
-			if (propID.includes(Number(rel[propsName.relating].value))) {
-				rels.push(rel);	
-				foundRel++;
-			}
-			if (foundRel == propID.length) break;
+			// several relations can point to the same definition, use the first one
+			if (missing.delete(Number(rel[propsName.relating].value))) rels.push(rel);
 		}
 		for (const element of elements) {
+			const assigned = new Set<number>();
+			for (const ref of element[propsName.key]) {
+				assigned.add((await this.api.GetLine(modelID, ref.value))[propsName.relating]?.value);
+			}
 			for (const rel of rels) {
+				if (assigned.has(rel[propsName.relating].value)) continue;
 				// @ts-ignore
 				if (!element[propsName.key].some(e => e.value === rel.expressID))
 					element[propsName.key].push({ type: 5, value: rel.expressID });
