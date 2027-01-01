@@ -70,7 +70,7 @@
   "devDependencies": {
     "@types/jest": "^30.0.0",
     "@types/three": "^0.188.0",
-    "adm-zip": "^0.6.0",
+    "adm-zip": "^0.7.2",
     "cpy-cli": "^7.0.0",
     "esbuild": "^0.28.0",
     "jest": "^30.0.3",
