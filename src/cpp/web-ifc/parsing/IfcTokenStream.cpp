@@ -70,6 +70,35 @@ bool IfcTokenStream::SetTokenSource(std::istream &requestData)
    return SetTokenSource([&](char* dest, size_t sourceOffset, size_t destSize) { requestData.seekg(sourceOffset); requestData.read(dest, destSize); return static_cast<uint32_t>(requestData.gcount());},true);
 }
   
+  LineScan IfcTokenStream::ScanLines(const std::string_view part, const size_t chunkSize, const LineCallback &onLine)
+  {
+      // as a stream, since the lines need not be counted first
+      IfcFileStream fileStream([part](char *dest, size_t sourceOffset, size_t destSize) -> uint32_t
+      {
+          return sourceOffset >= part.size() ? 0 : static_cast<uint32_t>(part.copy(dest, destSize, sourceOffset));
+      }, chunkSize, true);
+      LineTracker lineTracker(onLine);
+      LineScan result;
+      bool failed = false;
+      while (!failed && !fileStream.IsAtEnd())
+      {
+          IfcTokenChunk chunk(chunkSize, 0, fileStream.GetRef(), &fileStream, &lineTracker);
+          failed = chunk.HasParseError();
+          chunk.Clear(true);
+      }
+      result.idTooLarge = lineTracker.HasIdTooLarge();
+      result.unterminated = failed && !result.idTooLarge && fileStream.IsAtEnd();
+      result.malformed = failed && !result.unterminated;
+      result.consumed = lineTracker.GetEnd();
+      if (!failed && !lineTracker.IsInLine())
+      {
+          // only blanks and comments follow the last line, unless a comment starts with the next part
+          result.consumed = part.size();
+          if (part.ends_with('/')) result.consumed--;
+      }
+      return result;
+  }
+
   std::string_view IfcTokenStream::ReadString() 
   {
       if (!_cChunk->IsLoaded()) {
