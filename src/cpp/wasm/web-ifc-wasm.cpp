@@ -71,6 +71,54 @@ int OpenModel(webifc::manager::LoaderSettings settings, emscripten::val callback
     return modelID;
 }
 
+// Finds the lines in a part of a file, without a model. They are handed over in batches, as columns: express IDs, type
+// codes, offsets in the part, lengths and numbers of references. Then follow the references of all of these lines, one line
+// after the other. The arrays are views into wasm memory, valid until onLines returns.
+// Returns how much of the part was used: the next part has to start there. Returns -1 if the file is malformed, and -2 if
+// that is because of an express ID that does not fit 32 bits.
+int ScanLines(std::string part, bool isLast, emscripten::val onLines)
+{
+    constexpr size_t CHUNK_SIZE = 1 << 20;
+    constexpr size_t BATCH_SIZE = 1 << 14;
+    std::vector<uint32_t> expressIDs, types, offsets, lengths, referenceCounts, references;
+    expressIDs.reserve(BATCH_SIZE);
+    types.reserve(BATCH_SIZE);
+    lengths.reserve(BATCH_SIZE);
+    offsets.reserve(BATCH_SIZE);
+    referenceCounts.reserve(BATCH_SIZE);
+    const auto flush = [&]()
+    {
+        onLines(emscripten::val(emscripten::typed_memory_view(expressIDs.size(), expressIDs.data())),
+                emscripten::val(emscripten::typed_memory_view(types.size(), types.data())),
+                emscripten::val(emscripten::typed_memory_view(offsets.size(), offsets.data())),
+                emscripten::val(emscripten::typed_memory_view(lengths.size(), lengths.data())),
+                emscripten::val(emscripten::typed_memory_view(referenceCounts.size(), referenceCounts.data())),
+                emscripten::val(emscripten::typed_memory_view(references.size(), references.data())));
+        expressIDs.clear();
+        types.clear();
+        offsets.clear();
+        lengths.clear();
+        referenceCounts.clear();
+        references.clear();
+    };
+    const auto &schemaManager = manager.GetSchemaManager();
+    const auto scan = webifc::parsing::IfcTokenStream::ScanLines(part, CHUNK_SIZE,
+        [&](uint32_t expressID, std::string_view label, size_t offset, size_t length, const std::vector<uint32_t> &lineReferences)
+        {
+            expressIDs.push_back(expressID);
+            types.push_back(schemaManager.IfcTypeToTypeCode(label));
+            offsets.push_back(offset);
+            lengths.push_back(length);
+            referenceCounts.push_back(lineReferences.size());
+            references.insert(references.end(), lineReferences.begin(), lineReferences.end());
+            if (expressIDs.size() == BATCH_SIZE) flush();
+        });
+    if (scan.idTooLarge) return -2;
+    if (scan.malformed || (isLast && scan.unterminated)) return -1;
+    flush();
+    return static_cast<int>(scan.consumed);
+}
+
 void SaveModel(uint32_t modelID, emscripten::val callback)
 {
     if (!manager.IsModelOpen(modelID))
@@ -532,6 +580,36 @@ std::vector<uint32_t> GetLineIDsWithType(uint32_t modelID, emscripten::val types
     return expressIDs;
 }
 
+// Calls onReference with each reference in an argument of a line, which is a reference or a set of them.
+// Stops when it returns false.
+template <typename Callback>
+void ForEachReference(const webifc::parsing::IfcLoader &loader, uint32_t expressID, uint32_t position, Callback onReference)
+{
+    loader.MoveToLineArgument(expressID, position);
+
+    webifc::parsing::IfcTokenType t = loader.GetTokenType();
+    if (t == webifc::parsing::IfcTokenType::REF)
+    {
+        loader.StepBack();
+        onReference(loader.GetRefArgument());
+    }
+    else if (t == webifc::parsing::IfcTokenType::SET_BEGIN)
+    {
+        while (!loader.IsAtEnd())
+        {
+            webifc::parsing::IfcTokenType setValueType = loader.GetTokenType();
+            if (setValueType == webifc::parsing::IfcTokenType::SET_END)
+                break;
+            if (setValueType == webifc::parsing::IfcTokenType::REF)
+            {
+                loader.StepBack();
+                if (!onReference(loader.GetRefArgument()))
+                    break;
+            }
+        }
+    }
+}
+
 std::vector<uint32_t> GetInversePropertyForItem(uint32_t modelID, uint32_t expressID, emscripten::val targetTypes, uint32_t position, bool set)
 {
     if (!manager.IsModelOpen(modelID))
@@ -541,40 +619,14 @@ std::vector<uint32_t> GetInversePropertyForItem(uint32_t modelID, uint32_t expre
     auto expressIDs = GetLineIDsWithType(modelID, targetTypes);
     for (auto foundExpressID : expressIDs)
     {
-        loader->MoveToLineArgument(foundExpressID, position);
-
-        webifc::parsing::IfcTokenType t = loader->GetTokenType();
-        if (t == webifc::parsing::IfcTokenType::REF)
+        ForEachReference(*loader, foundExpressID, position, [&](uint32_t ref)
         {
-            loader->StepBack();
-            uint32_t val = loader->GetRefArgument();
-            if (val == expressID)
-            {
+            if (ref == expressID)
                 inverseIDs.push_back(foundExpressID);
-                if (!set)
-                    return inverseIDs;
-            }
-        }
-        else if (t == webifc::parsing::IfcTokenType::SET_BEGIN)
-        {
-            while (!loader->IsAtEnd())
-            {
-                webifc::parsing::IfcTokenType setValueType = loader->GetTokenType();
-                if (setValueType == webifc::parsing::IfcTokenType::SET_END)
-                    break;
-                if (setValueType == webifc::parsing::IfcTokenType::REF)
-                {
-                    loader->StepBack();
-                    uint32_t val = loader->GetRefArgument();
-                    if (val == expressID)
-                    {
-                        inverseIDs.push_back(foundExpressID);
-                        if (!set)
-                            return inverseIDs;
-                    }
-                }
-            }
-        }
+            return set || inverseIDs.empty();
+        });
+        if (!set && !inverseIDs.empty())
+            return inverseIDs;
     }
     return inverseIDs;
 }
@@ -999,20 +1051,19 @@ bool WriteLine(uint32_t modelID, uint32_t expressID, uint32_t type, emscripten::
     return responseCode;
 }
 
-emscripten::val ReadValue(uint32_t modelID, webifc::parsing::IfcTokenType t)
+emscripten::val ReadValue(const webifc::parsing::IfcLoader &loader, webifc::parsing::IfcTokenType t)
 {
-    auto loader = manager.GetIfcLoader(modelID);
     switch (t)
     {
     case webifc::parsing::IfcTokenType::BINARY:
-        return emscripten::val(std::string(loader->GetBinaryArgument()));
+        return emscripten::val(std::string(loader.GetBinaryArgument()));
     case webifc::parsing::IfcTokenType::STRING:
     {
-        return emscripten::val(loader->GetDecodedStringArgument());
+        return emscripten::val(loader.GetDecodedStringArgument());
     }
     case webifc::parsing::IfcTokenType::ENUM:
     {
-        std::string_view s = loader->GetStringArgument();
+        std::string_view s = loader.GetStringArgument();
         if (s == "T")
         {
             return emscripten::val(true);
@@ -1029,17 +1080,17 @@ emscripten::val ReadValue(uint32_t modelID, webifc::parsing::IfcTokenType t)
     }
     case webifc::parsing::IfcTokenType::REAL:
     {
-        std::string_view s = loader->GetDoubleArgumentAsString();
+        std::string_view s = loader.GetDoubleArgumentAsString();
         return emscripten::val(std::string(s));
     }
     case webifc::parsing::IfcTokenType::INTEGER:
     {
-        const int64_t d = loader->GetIntArgument();
+        const int64_t d = loader.GetIntArgument();
         return emscripten::val(static_cast<double>(d));
     }
     case webifc::parsing::IfcTokenType::REF:
     {
-        uint32_t ref = loader->GetRefArgument();
+        uint32_t ref = loader.GetRefArgument();
         return emscripten::val(ref);
     }
     default:
@@ -1048,15 +1099,14 @@ emscripten::val ReadValue(uint32_t modelID, webifc::parsing::IfcTokenType t)
     }
 }
 
-emscripten::val GetArgs(uint32_t modelID, bool inObject = false, bool inList = false)
+emscripten::val GetArgs(const webifc::parsing::IfcLoader &loader, bool inObject = false, bool inList = false)
 {
-    auto loader = manager.GetIfcLoader(modelID);
     auto arguments = emscripten::val::array();
     size_t size = 0;
     bool endOfLine = false;
-    while (!loader->IsAtEnd() && !endOfLine)
+    while (!loader.IsAtEnd() && !endOfLine)
     {
-        webifc::parsing::IfcTokenType t = loader->GetTokenType();
+        webifc::parsing::IfcTokenType t = loader.GetTokenType();
 
         switch (t)
         {
@@ -1072,7 +1122,7 @@ emscripten::val GetArgs(uint32_t modelID, bool inObject = false, bool inList = f
         }
         case webifc::parsing::IfcTokenType::SET_BEGIN:
         {
-            arguments.set(size++, GetArgs(modelID, false, true));
+            arguments.set(size++, GetArgs(loader, false, true));
             break;
         }
         case webifc::parsing::IfcTokenType::SET_END:
@@ -1085,13 +1135,13 @@ emscripten::val GetArgs(uint32_t modelID, bool inObject = false, bool inList = f
             // read label
             auto obj = emscripten::val::object();
             obj.set("type", emscripten::val(static_cast<uint32_t>(webifc::parsing::IfcTokenType::LABEL)));
-            loader->StepBack();
-            auto s = loader->GetStringArgument();
+            loader.StepBack();
+            auto s = loader.GetStringArgument();
             auto typeCode = manager.GetSchemaManager().IfcTypeToTypeCode(s);
             obj.set("typecode", emscripten::val(typeCode));
             // read set open
-            loader->GetTokenType();
-            obj.set("value", GetArgs(modelID, true));
+            loader.GetTokenType();
+            obj.set("value", GetArgs(loader, true));
             arguments.set(size++, obj);
             break;
         }
@@ -1102,15 +1152,15 @@ emscripten::val GetArgs(uint32_t modelID, bool inObject = false, bool inList = f
         case webifc::parsing::IfcTokenType::INTEGER:
         case webifc::parsing::IfcTokenType::REF:
         {
-            loader->StepBack();
+            loader.StepBack();
             emscripten::val obj;
             if (inObject)
-                obj = ReadValue(modelID, t);
+                obj = ReadValue(loader, t);
             else
             {
                 obj = emscripten::val::object();
                 obj.set("type", emscripten::val(static_cast<uint32_t>(t)));
-                obj.set("value", ReadValue(modelID, t));
+                obj.set("value", ReadValue(loader, t));
             }
             arguments.set(size++, obj);
             break;
@@ -1126,20 +1176,17 @@ emscripten::val GetArgs(uint32_t modelID, bool inObject = false, bool inList = f
     return arguments;
 }
 
-emscripten::val GetHeaderLine(uint32_t modelID, uint32_t headerType)
+emscripten::val GetHeaderLine(const webifc::parsing::IfcLoader &loader, uint32_t headerType)
 {
-    if (!manager.IsModelOpen(modelID))
-        return emscripten::val::undefined();
-    auto loader = manager.GetIfcLoader(modelID);
-    auto lines = loader->GetHeaderLinesWithType(headerType);
+    auto lines = loader.GetHeaderLinesWithType(headerType);
 
     if (lines.size() <= 0)
         return emscripten::val::undefined();
     auto line = lines[0];
-    loader->MoveToHeaderLineArgument(line, 0);
+    loader.MoveToHeaderLineArgument(line, 0);
 
     std::string s(manager.GetSchemaManager().IfcTypeCodeToType(headerType));
-    auto arguments = GetArgs(modelID);
+    auto arguments = GetArgs(loader);
     auto retVal = emscripten::val::object();
     retVal.set("ID", line);
     retVal.set("type", s);
@@ -1147,26 +1194,37 @@ emscripten::val GetHeaderLine(uint32_t modelID, uint32_t headerType)
     return retVal;
 }
 
-emscripten::val GetLine(uint32_t modelID, uint32_t expressID)
+emscripten::val GetHeaderLine(uint32_t modelID, uint32_t headerType)
 {
-    auto loader = manager.GetIfcLoader(modelID);
     if (!manager.IsModelOpen(modelID))
+        return emscripten::val::undefined();
+    return GetHeaderLine(*manager.GetIfcLoader(modelID), headerType);
+}
+
+emscripten::val GetLine(const webifc::parsing::IfcLoader &loader, uint32_t expressID)
+{
+    if (!loader.IsValidExpressID(expressID))
         return emscripten::val::object();
-    if (!loader->IsValidExpressID(expressID))
-        return emscripten::val::object();
-    uint32_t lineType = loader->GetLineType(expressID);
+    uint32_t lineType = loader.GetLineType(expressID);
     if (lineType == 0)
         return emscripten::val::object();
 
-    loader->MoveToArgumentOffset(expressID, 0);
+    loader.MoveToArgumentOffset(expressID, 0);
 
-    auto arguments = GetArgs(modelID);
+    auto arguments = GetArgs(loader);
 
     auto retVal = emscripten::val::object();
     retVal.set(emscripten::val("ID"), expressID);
     retVal.set(emscripten::val("type"), lineType);
     retVal.set(emscripten::val("arguments"), arguments);
     return retVal;
+}
+
+emscripten::val GetLine(uint32_t modelID, uint32_t expressID)
+{
+    if (!manager.IsModelOpen(modelID))
+        return emscripten::val::object();
+    return GetLine(*manager.GetIfcLoader(modelID), expressID);
 }
 
 emscripten::val GetLines(uint32_t modelID, emscripten::val expressIDs)
@@ -1178,6 +1236,67 @@ emscripten::val GetLines(uint32_t modelID, emscripten::val expressIDs)
         result.set(x, GetLine(modelID, expressIDs[x].as<uint32_t>()));
 
     return result;
+}
+
+// Loads the text of some lines, which need not be a whole file. Returns false if it is malformed.
+bool LoadLines(webifc::parsing::IfcLoader &loader, const std::string &text)
+{
+    return loader.LoadFile([&text](char *dest, size_t sourceOffset, size_t destSize) -> uint32_t
+    {
+        if (sourceOffset >= text.size()) return 0;
+        return static_cast<uint32_t>(text.copy(dest, destSize, sourceOffset));
+    });
+}
+
+webifc::parsing::IfcLoader CreateLinesLoader(const std::string &text)
+{
+    // the tape of a line is about as large as its text: a chunk of this size holds it, and more follow if it does not
+    const uint32_t tapeSize = static_cast<uint32_t>(text.size() + text.size() / 4 + 64);
+    return webifc::parsing::IfcLoader(tapeSize, 0, 0, manager.GetSchemaManager());
+}
+
+// GetLines for lines that are not in a model: text holds the lines with these express IDs.
+// Returns undefined if it is malformed.
+emscripten::val ParseLines(std::string text, emscripten::val expressIDs)
+{
+    auto loader = CreateLinesLoader(text);
+    if (!LoadLines(loader, text))
+        return emscripten::val::undefined();
+    auto result = emscripten::val::array();
+    const uint32_t size = expressIDs["length"].as<uint32_t>();
+    for (uint32_t x = 0; x < size; x++)
+        result.set(x, GetLine(loader, expressIDs[x].as<uint32_t>()));
+    return result;
+}
+
+// Finds the references in an argument of lines that are not in a model: text holds the lines with these express IDs.
+// Returns pairs of the express ID of a line and the one it refers to, or undefined if the text is malformed.
+emscripten::val ParseReferences(std::string text, emscripten::val expressIDs, uint32_t position)
+{
+    auto loader = CreateLinesLoader(text);
+    if (!LoadLines(loader, text))
+        return emscripten::val::undefined();
+    std::vector<uint32_t> references;
+    for (uint32_t expressID : emscripten::convertJSArrayToNumberVector<uint32_t>(expressIDs))
+    {
+        ForEachReference(loader, expressID, position, [&](uint32_t ref)
+        {
+            references.push_back(expressID);
+            references.push_back(ref);
+            return true;
+        });
+    }
+    // a copy, as the view does not outlive the vector
+    return emscripten::val(emscripten::typed_memory_view(references.size(), references.data())).call<emscripten::val>("slice");
+}
+
+// GetHeaderLine for header lines that are not in a model: text holds all of them.
+emscripten::val ParseHeaderLine(std::string text, uint32_t headerType)
+{
+    auto loader = CreateLinesLoader(text);
+    if (!LoadLines(loader, text))
+        return emscripten::val::undefined();
+    return GetHeaderLine(loader, headerType);
 }
 
 uint32_t GetLineType(uint32_t modelID, uint32_t expressID)
@@ -1525,6 +1644,7 @@ EMSCRIPTEN_BINDINGS(my_module)
     emscripten::function("GetAllCrossSections", &GetAllCrossSections);
     emscripten::function("GetAllAlignments", &GetAllAlignments);
     emscripten::function("OpenModel", &OpenModel);
+    emscripten::function("ScanLines", &ScanLines);
     emscripten::function("CreateModel", &CreateModel);
     emscripten::function("GetMaxExpressID", &GetMaxExpressID);
     emscripten::function("CloseModel", &CloseModel);
@@ -1544,10 +1664,13 @@ EMSCRIPTEN_BINDINGS(my_module)
 #endif
     emscripten::function("GetSweptDiskAxes", &GetSweptDiskAxes);
     emscripten::function("StreamAllMeshesWithTypes", &StreamAllMeshesWithTypesVal);
-    emscripten::function("GetLine", &GetLine);
+    emscripten::function("GetLine", emscripten::select_overload<emscripten::val(uint32_t, uint32_t)>(&GetLine));
     emscripten::function("GetLines", &GetLines);
+    emscripten::function("ParseLines", &ParseLines);
+    emscripten::function("ParseHeaderLine", &ParseHeaderLine);
+    emscripten::function("ParseReferences", &ParseReferences);
     emscripten::function("GetLineType", &GetLineType);
-    emscripten::function("GetHeaderLine", &GetHeaderLine);
+    emscripten::function("GetHeaderLine", emscripten::select_overload<emscripten::val(uint32_t, uint32_t)>(&GetHeaderLine));
     emscripten::function("WriteLine", &WriteLine);
     emscripten::function("RemoveLine", &RemoveLine);
     emscripten::function("WriteHeaderLine", &WriteHeaderLine);
