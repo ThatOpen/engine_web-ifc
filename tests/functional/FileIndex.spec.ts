@@ -86,6 +86,31 @@ describe('FileIndex', () => {
 		expect(index.getLineIDsWithType(IFCSLAB)).toEqual([3]);
 	});
 
+	test('sorts IDs of any size, and keeps the order of the file', async () => {
+		// in no order, from 1 to 32 bits, and some of them twice
+		const ids = Array.from({ length: 3000 }, (_, i) => Math.max(1, (Math.imul(i, 2654435761) >>> 0) >>> (i % 32)));
+		const lines = ids.map((id, i) => `#${id}=${i % 3 ? "IFCWALL" : "IFCSLAB"}(${i});`);
+		const index = await createIndex(callback(file(...lines)));
+		const last = new Map(ids.map((id, i) => [id, i]));
+		expect(last.size).toBeLessThan(ids.length);
+		expect(Array.from(index.getAllLines())).toEqual([...last.keys()].sort((a, b) => a - b));
+
+		const inFile = ids.filter((id, i) => last.get(id) === i);
+		expect(Array.from(index.getLineIDsInFileOrder())).toEqual(inFile);
+		expect(Array.from(index.getLineIDsInFileOrder(IFCSLAB))).toEqual(inFile.filter((id) => last.get(id)! % 3 === 0));
+		expect(text(await index.readLines(inFile))).toBe(inFile.map((id) => lines[last.get(id)!]).join(""));
+	});
+
+	test('reads lines in the order they are asked for, next to each other or not', async () => {
+		const lines = ["#1=IFCWALL('a');", "#2=IFCWALL('b');", "#3=IFCWALL('c');", "#4=IFCWALL('d');"];
+		// nothing between the first three
+		const bytes = file(lines.slice(0, 3).join(""), lines[3]);
+		const index = await createIndex(callback(bytes));
+		for (const ids of [[1, 2, 3, 4], [1, 9, 2], [3, 2, 1], [1, 1, 2, 2], [1, 3, 4], [9], []]) {
+			expect(text(await index.readLines(ids))).toBe(ids.map((id) => lines[id - 1] ?? "").join(""));
+		}
+	});
+
 	test('reports IDs the file does not have', async () => {
 		const index = await createIndex(callback(file("#1=IFCWALL($);", "#9=IFCWALL($);")));
 		for (const id of [0, 5, 10]) {
@@ -287,6 +312,7 @@ describe('export and load', () => {
 		const index = await FileIndex.load(source, data);
 		expect(index.getLineRange(9)!.offset).toBeGreaterThan(gap);
 		expect((await FileIndex.load(source, index.export())).getLineRange(9)).toEqual(index.getLineRange(9));
+		expect(Array.from(index.getLineIDsInFileOrder())).toEqual([9, 1, 5]);
 	});
 
 	test('rejects a source that is not the one that was indexed', async () => {

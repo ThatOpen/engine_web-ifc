@@ -4,7 +4,7 @@
 
 import { FromRawLineData, InheritanceDef, InversePropertyDef } from "../ifc-schema";
 import type { RawLineData } from "../web-ifc-api";
-import { type FileIndex, LineSet } from "./file-index";
+import type { FileIndex, LineSet } from "./file-index";
 
 const REF = 5;
 /** What the schema gives for a type code it does not know */
@@ -271,13 +271,7 @@ export class IncrementalReader {
    * @throws if the index was created without references
    */
   collect(expressIDs: Iterable<number>): LineSet {
-    const found = new LineSet(this.index);
-    const next: number[] = [];
-    for (const expressID of expressIDs) if (found.add(expressID)) next.push(expressID);
-    while (next.length > 0) {
-      for (const reference of this.index.getReferences(next.pop()!)) if (found.add(reference)) next.push(reference);
-    }
-    return found;
+    return this.index.collect(expressIDs);
   }
 
   /**

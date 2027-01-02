@@ -139,9 +139,7 @@ function sortLines(
     }
     return { lines, references };
   }
-  const order = new Uint32Array(lines.count);
-  for (let i = 0; i < order.length; i++) order[i] = i;
-  order.sort((a, b) => ids[a] - ids[b] || a - b);
+  const order = sortSlots(new Uint32Array(lines.count).map((_, i) => i), ids);
   const kept = order.filter((line, i) => i + 1 === order.length || ids[order[i + 1]] !== ids[line]);
 
   const result = new LineColumns(kept.length);
@@ -159,6 +157,32 @@ function sortLines(
   const sortedReferences = new LineReferences(kept.length, size);
   kept.forEach((line, i) => sortedReferences.set(i, references.get(line)));
   return { lines: result, references: sortedReferences };
+}
+
+/**
+ * Sorts slots by their key, a whole number. Slots with the same key stay in the order they were in. A radix sort, as
+ * sorting a million slots with a comparator takes several times as long.
+ * @param slots may be modified
+ */
+function sortSlots(slots: Uint32Array, keys: Uint32Array | Float64Array): Uint32Array {
+  const RADIX = 2048;
+  let max = 0;
+  for (let i = 0; i < slots.length; i++) max = Math.max(max, keys[slots[i]]);
+  let sorted = slots;
+  let next: Uint32Array = new Uint32Array(slots.length);
+  /** where the slots with each digit go */
+  const positions = new Uint32Array(RADIX + 1);
+  // a division and not a shift, as offsets can exceed 32 bits
+  for (let unit = 1; unit <= max; unit *= RADIX) {
+    positions.fill(0);
+    for (let i = 0; i < sorted.length; i++) positions[(Math.floor(keys[sorted[i]] / unit) % RADIX) + 1]++;
+    for (let digit = 1; digit < RADIX; digit++) positions[digit] += positions[digit - 1];
+    for (let i = 0; i < sorted.length; i++) {
+      next[positions[Math.floor(keys[sorted[i]] / unit) % RADIX]++] = sorted[i];
+    }
+    [sorted, next] = [next, sorted];
+  }
+  return sorted;
 }
 
 /** Position of an express ID in ascending ones, or -1 */
@@ -201,9 +225,16 @@ export class LineSet implements Iterable<number> {
 
   /** Adds a line. Returns false if the set has it already, or if the file has no such line. */
   add(expressID: number): boolean {
-    const i = findExpressID(this.expressIDs, expressID);
-    if (i === -1 || this.bits[i >>> 5] & (1 << (i & 31))) return false;
-    this.bits[i >>> 5] |= 1 << (i & 31);
+    return this.addSlot(findExpressID(this.expressIDs, expressID));
+  }
+
+  /**
+   * Adds the line at a position in the index, or none if it is -1
+   * @ignore
+   */
+  addSlot(slot: number): boolean {
+    if (slot === -1 || this.bits[slot >>> 5] & (1 << (slot & 31))) return false;
+    this.bits[slot >>> 5] |= 1 << (slot & 31);
     this.count++;
     return true;
   }
@@ -444,9 +475,36 @@ export class FileIndex {
    * @throws if the index was created without the `references` option
    */
   getReferences(expressID: number): Uint32Array {
-    if (!this.references) throw new Error("The file index has no references: create the reader with { index: { references: true } }");
+    const references = this.requireReferences();
     const i = this.find(expressID);
-    return i === -1 ? new Uint32Array(0) : this.references.get(i);
+    return i === -1 ? new Uint32Array(0) : references.get(i);
+  }
+
+  /**
+   * Finds lines, those they refer to, and so on. Does not read the source.
+   * @param expressIDs lines to start from, in any order
+   * @throws if the index was created without the `references` option
+   */
+  collect(expressIDs: Iterable<number>): LineSet {
+    const { starts, ids } = this.requireReferences();
+    const found = new LineSet(this);
+    // slots and not express IDs, so that each line is looked up once
+    const next: number[] = [];
+    const add = (expressID: number) => {
+      const slot = this.find(expressID);
+      if (found.addSlot(slot)) next.push(slot);
+    };
+    for (const expressID of expressIDs) add(expressID);
+    while (next.length > 0) {
+      const slot = next.pop()!;
+      for (let i = starts[slot]; i < starts[slot + 1]; i++) add(ids[i]);
+    }
+    return found;
+  }
+
+  private requireReferences(): LineReferences {
+    if (!this.references) throw new Error("The file index has no references: create the reader with { index: { references: true } }");
+    return this.references;
   }
 
   /** Express IDs of the lines of a type, ascending. Does not include subtypes. */
@@ -471,9 +529,8 @@ export class FileIndex {
       if (count > 0 && offsets[found[count - 1]] > offsets[i]) sorted = false;
       found[count++] = i;
     }
-    const result = found.slice(0, count);
-    if (!sorted) result.sort((a, b) => offsets[a] - offsets[b]);
-    return result.map((i) => expressIDs[i]);
+    const slots = found.slice(0, count);
+    return (sorted ? slots : sortSlots(slots, offsets)).map((i) => expressIDs[i]);
   }
 
   /** Byte range of a line in the source, or undefined if the file has no such line */
@@ -490,8 +547,17 @@ export class FileIndex {
 
   /** Reads the bytes of lines from the source, one after the other. Leaves out lines the file does not have. */
   readLines(expressIDs: ArrayLike<number>): Promise<Uint8Array> {
-    const ranges = Array.from(expressIDs, (id) => this.getLineRange(id));
-    return this.reader.read(ranges.filter((range): range is LineRange => range !== undefined));
+    const { offsets, lengths } = this.lines;
+    const ranges: LineRange[] = [];
+    let last: LineRange | undefined;
+    for (let i = 0; i < expressIDs.length; i++) {
+      const slot = this.find(expressIDs[i]);
+      if (slot === -1) continue;
+      // lines that follow each other without anything between them are one range
+      if (last && last.offset + last.length === offsets[slot]) last.length += lengths[slot];
+      else ranges.push((last = { offset: offsets[slot], length: lengths[slot] }));
+    }
+    return this.reader.read(ranges);
   }
 
   private async checkSource(source: LineSource) {
