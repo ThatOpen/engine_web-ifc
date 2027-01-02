@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <map>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include <istream>
@@ -28,6 +30,9 @@ namespace webifc::parsing
       bool LoadFile(std::istream &requestData);
       void SaveFile(const std::function<void(char *, size_t)> &outputData, bool orderLinesByExpressID) const;
       void SaveFile(std::ostream &outputData, bool orderLinesByExpressID) const;
+      // The text of a line as in a saved file, up to and including the closing ';', with the text of some of its arguments
+      // replaced, by their position
+      std::string GetLineAsText(const uint32_t expressID, const std::map<uint32_t, std::string> &replacements = {}) const;
       const std::vector<uint32_t> GetExpressIDsWithType(const uint32_t type) const;
       uint32_t GetMaxExpressId() const;
       bool IsValidExpressID(const uint32_t expressID) const;
@@ -90,6 +95,7 @@ namespace webifc::parsing
       std::vector<IfcLine> _headerLines;
       std::unordered_map<uint32_t, std::vector<uint32_t>> _ifcTypeToExpressID;
       void ParseLines();
+      void WriteLine(const IfcLine &line, std::ostream &output, const std::map<uint32_t, std::string> &replacements = {}) const;
       void ArgumentOffset(const uint32_t argumentIndex) const;      
       
 	};
