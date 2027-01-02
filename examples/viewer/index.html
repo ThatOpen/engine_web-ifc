@@ -26,6 +26,12 @@
         <input type="file" id="finput" accept=".ifc">
         <input type="button" id="incremental" value="Open incrementally" title="Opens an IFC file with only the lines that are needed to display it"/>
         <input type="file" id="incrementalInput" accept=".ifc" hidden>
+        <input type="button" id="storedIndex" value="Open with IndexedDB" title="As Open incrementally, with the index in IndexedDB instead of in memory. Opening the same file again reuses it."/>
+        <input type="file" id="storedIndexInput" accept=".ifc" hidden>
+        <select id="groupSize" title="Number of lines in each record of the index">
+            <option value="1">1 line per record</option>
+            <option value="1024" selected>1024 lines per record</option>
+        </select>
         <input type="button" id="cmem" value="Clear Memory"/>
         <input type="button" id="rcode" value="Reset Editor"/>
         Log Level: <select id="logLevel">

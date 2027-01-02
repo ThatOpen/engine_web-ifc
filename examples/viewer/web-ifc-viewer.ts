@@ -23,6 +23,7 @@ import { IfcThree } from "./web-ifc-three";
 import { Init3DView, InitBasicScene, ClearScene, scene, camera, controls, renderer } from "./web-ifc-scene";
 import { SectionTool } from "./web-ifc-section";
 import { OpenModelToDisplay } from "./web-ifc-incremental";
+import { OpenModelWithStoredIndex } from "./web-ifc-indexed-db";
 import * as Monaco from "monaco-editor";
 import * as ts_decl from "./ts_src";
 import * as ts from "typescript";
@@ -120,9 +121,8 @@ if (typeof window != "undefined") {
     clearmem.addEventListener("click", clearMem);
     const changeLogLevelSelect = document.getElementById("logLevel");
     changeLogLevelSelect.addEventListener("change", changeLogLevel);
-    const incrementalInput = <HTMLInputElement>document.getElementById("incrementalInput");
-    document.getElementById("incremental").addEventListener("click", () => incrementalInput.click());
-    incrementalInput.addEventListener("change", incrementalInputChanged);
+    openOnClick("incremental", "Incremental", LoadModelIncrementally);
+    openOnClick("storedIndex", "IndexedDB", LoadModelWithStoredIndex);
     const gitRevEl = document.getElementById("gitrev");
     if (gitRevEl) gitRevEl.textContent = ts_decl.git_rev;
     Init3DView();
@@ -212,20 +212,24 @@ async function fileInputChanged() {
   reader.readAsArrayBuffer(file);
 }
 
-async function incrementalInputChanged() {
-  const fileInput = <HTMLInputElement>document.getElementById("incrementalInput");
-  const button = <HTMLInputElement>document.getElementById("incremental");
-  if (fileInput.files.length == 0) return;
-  const file = fileInput.files[0];
-  fileInput.value = "";
-  button.disabled = true;
-  try {
-    await LoadModelIncrementally(file);
-  } catch (error) {
-    console.error(error);
-    showMetrics("Incremental", file, [`failed: ${error instanceof Error ? error.message : error}`]);
-  }
-  button.disabled = false;
+/** Lets a button choose a file and open it. The file input has the ID of the button, followed by "Input". */
+function openOnClick(buttonID: string, name: string, open: (file: File) => Promise<void>) {
+  const button = <HTMLInputElement>document.getElementById(buttonID);
+  const fileInput = <HTMLInputElement>document.getElementById(`${buttonID}Input`);
+  button.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", async () => {
+    if (fileInput.files.length == 0) return;
+    const file = fileInput.files[0];
+    fileInput.value = "";
+    button.disabled = true;
+    try {
+      await open(file);
+    } catch (error) {
+      console.error(error);
+      showMetrics(name, file, [`failed: ${error instanceof Error ? error.message : error}`]);
+    }
+    button.disabled = false;
+  });
 }
 
 const MB = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -271,6 +275,25 @@ async function LoadModelIncrementally(file: File) {
     ...displayModel(modelID),
     `JS memory:   ${MB(size + indexSize)} (lines ${MB(size)}, index ${MB(indexSize)})`,
     `lines used:  ${lines} of ${allLines}`,
+  ]);
+  ifcAPI.CloseModel(modelID);
+}
+
+async function LoadModelWithStoredIndex(file: File) {
+  const groupSize = Number((<HTMLSelectElement>document.getElementById("groupSize")).value);
+  await resetWasmMemory();
+  const opened = await OpenModelWithStoredIndex(ifcAPI, file, groupSize, LOADER_SETTINGS);
+  const { modelID, isNew, size, cacheSize, times } = opened;
+  if (modelID === -1) throw new Error("the model could not be opened");
+  const total = times.index + times.find + times.read + times.open;
+  showMetrics("IndexedDB", file, [
+    `index:       ${isNew ? "CREATED, as there was none for this file and record size" : "REUSED from the last time"}`,
+    `open:        ${total.toFixed(0)} ms (${isNew ? "create index" : "open index"} ${times.index.toFixed(0)}, ` +
+      `find lines ${times.find.toFixed(0)}, read ${times.read.toFixed(0)}, open ${times.open.toFixed(0)})`,
+    ...displayModel(modelID),
+    `JS memory:   ${MB(size + cacheSize)} (lines ${MB(size)}, records ${MB(cacheSize)})`,
+    `lines used:  ${opened.lines} of ${opened.allLines}`,
+    `index size:  ${MB(opened.indexSize)} in ${opened.records} records, ${opened.recordsRead} read (${groupSize} per record)`,
   ]);
   ifcAPI.CloseModel(modelID);
 }

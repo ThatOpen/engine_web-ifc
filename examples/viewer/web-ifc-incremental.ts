@@ -24,17 +24,22 @@ const BATCH_SIZE = 50000;
 /** StreamAllMeshes leaves these out */
 const NOT_DISPLAYED = [IFCOPENINGELEMENT, IFCOPENINGSTANDARDCASE, IFCSPACE];
 
+/** Whether lines of a type are elements that are displayed */
+export function isDisplayed(api: IfcAPI, type: number): boolean {
+  return api.IsIfcElement(type) && !NOT_DISPLAYED.includes(type);
+}
+
 /** Finds the lines that the geometry of all elements needs, in the order they have in the file */
 function findLinesToDisplay(api: IfcAPI, reader: IncrementalReader): Uint32Array {
   const last = (expressID: number) => reader.getReferences(expressID).at(-1)!;
 
   // the elements, with their placement and representation. The project has the units.
   const roots = reader.getLineIDsWithType(IFCPROJECT);
-  const isDisplayed = new Map<number, boolean>();
+  const displayedTypes = new Map<number, boolean>();
   for (const expressID of reader.getAllLines()) {
     const type = reader.getLineType(expressID);
-    if (!isDisplayed.has(type)) isDisplayed.set(type, api.IsIfcElement(type) && !NOT_DISPLAYED.includes(type));
-    if (isDisplayed.get(type)) roots.push(expressID);
+    if (!displayedTypes.has(type)) displayedTypes.set(type, isDisplayed(api, type));
+    if (displayedTypes.get(type)) roots.push(expressID);
   }
 
   // What refers to those lines has to be added: collect only finds what they refer to.
@@ -65,7 +70,7 @@ function findLinesToDisplay(api: IfcAPI, reader: IncrementalReader): Uint32Array
 }
 
 /** Gives the bytes of `parts` as if they were one file */
-function readFromParts(parts: Uint8Array[]) {
+export function readFromParts(parts: Uint8Array[]) {
   return (offset: number, size: number): Uint8Array => {
     const result = new Uint8Array(size);
     let filled = 0;
