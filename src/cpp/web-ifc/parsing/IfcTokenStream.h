@@ -8,6 +8,7 @@
 #include <istream>
 #include <iostream>
 #include <functional>
+#include <string>
 #include <string_view>
 #include <cstring>
 #include <cstdint>
@@ -35,6 +36,23 @@ namespace webifc::parsing
   // Length prefix of a BINARY token. Embedded STEP binary literals (e.g. textures) can exceed 65535 characters.
   using BinaryLength = uint32_t;
 
+  // Receives a line of the source: its express ID (0 if it has none), its first label, and its range in bytes,
+  // from its first reference or label up to and including the closing ';'. The references are those in its arguments,
+  // in order.
+  using LineCallback = std::function<void(uint32_t expressID, std::string_view label, size_t offset, size_t length, const std::vector<uint32_t> &references)>;
+
+  struct LineScan
+  {
+    // what is left after this many bytes belongs to a line, string or comment that has not ended
+    size_t consumed = 0;
+    // the part ends inside a string, binary value, enumeration value or comment
+    bool unterminated = false;
+    // the part has a value that is not valid, whatever follows it
+    bool malformed = false;
+    // it is malformed because of an express ID, or a reference to one, that does not fit 32 bits
+    bool idTooLarge = false;
+  };
+
   // Rounding of token chunk sizes fitted to a small source, and the read size of the line counting pass
   constexpr size_t CHUNK_ROUNDING = 1 << 20;
   constexpr size_t COUNT_BUFFER_SIZE = 1 << 20;
@@ -47,6 +65,9 @@ namespace webifc::parsing
         ~IfcTokenStream();
         bool SetTokenSource(const std::function<uint32_t(char *, size_t, size_t)> &requestData, bool fromStream = false);
         bool SetTokenSource(std::istream &requestData);
+        // Finds the lines in a part of a source that starts between two lines. It may end anywhere: the next part
+        // has to start at `consumed`.
+        static LineScan ScanLines(const std::string_view part, const size_t chunkSize, const LineCallback &onLine);
         template <typename T> T Read()
         {
           if (!_cChunk->IsLoaded()) {
@@ -158,10 +179,60 @@ namespace webifc::parsing
             size_t fileSize=0;
             bool _fromStream;
         };
+        // Follows the tokens of a source to find its lines, by the rules of IfcLoader::ParseLines
+        class LineTracker
+        {
+            public:
+              LineTracker(const LineCallback &onLine) : _onLine(onLine) {}
+              void Ref(const uint32_t ref, const size_t offset)
+              {
+                Start(offset);
+                if (_expressID == 0) _expressID = ref;
+                else if (!_label.empty()) _references.push_back(ref);
+              }
+              void Label(const std::string_view label, const size_t offset)
+              {
+                Start(offset);
+                if (_label.empty()) _label = label;
+              }
+              void End(const size_t offset)
+              {
+                if (!_label.empty())
+                {
+                  _onLine(_expressID, _label, _start, offset - _start, _references);
+                  _references.clear();
+                  _expressID = 0;
+                  _label.clear();
+                  _started = false;
+                  _end = offset;
+                }
+              }
+              // An express ID or a reference that does not fit 32 bits
+              void IdTooLarge() { _idTooLarge = true; }
+              bool HasIdTooLarge() const { return _idTooLarge; }
+              // Whether a line has started that has not ended
+              bool IsInLine() const { return _started; }
+              // End of the last line
+              size_t GetEnd() const { return _end; }
+            private:
+              void Start(const size_t offset)
+              {
+                if (!_started) _start = offset;
+                _started = true;
+              }
+              const LineCallback &_onLine;
+              uint32_t _expressID = 0;
+              std::string _label;
+              std::vector<uint32_t> _references;
+              size_t _start = 0;
+              size_t _end = 0;
+              bool _started = false;
+              bool _idTooLarge = false;
+        };
         class IfcTokenChunk
         {
             public:
-            	IfcTokenChunk(const size_t chunkSize, const size_t startRef, const size_t fileStartRef, IfcTokenStream::IfcFileStream *_fileStream);
+            	IfcTokenChunk(const size_t chunkSize, const size_t startRef, const size_t fileStartRef, IfcTokenStream::IfcFileStream *_fileStream, LineTracker *lineTracker = nullptr);
               bool Clear(bool force);
               bool Clear();
               std::string_view ReadString(const size_t ptr,const size_t size);
@@ -199,6 +270,7 @@ namespace webifc::parsing
               }
             private:
               void Load();
+              void Fail(const char *message);
               bool _loaded=false;
               bool _parseFailed=false;
               size_t _currentSize=0;
@@ -207,6 +279,7 @@ namespace webifc::parsing
               size_t _chunkSize;
             	uint8_t *_chunkData;
               IfcFileStream *_fileStream;
+              LineTracker *_lineTracker;
         };
         IfcTokenStream(size_t activeChunks, uint64_t maxChunks, std::vector<IfcTokenChunk> &chunks,IfcFileStream * fileStream);
         std::vector<IfcTokenChunk> _chunks;
