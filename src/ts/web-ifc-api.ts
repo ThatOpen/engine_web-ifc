@@ -42,6 +42,12 @@ import { Properties } from "./helpers/properties";
 export { Properties };
 import { Log, LogLevel } from "./helpers/log";
 export { LogLevel };
+import { FileIndex } from "./helpers/file-index";
+export type { LineSet } from "./helpers/file-index";
+import { IncrementalReader, type IncrementalReaderOptions, toLineObject } from "./helpers/incremental-reader";
+export type { IncrementalReader, IncrementalReaderOptions };
+import type { LineSource } from "./helpers/line-reader";
+export type { LineSource } from "./helpers/line-reader";
 
 // geokernel (bundled): exact B-rep boolean engine, used by default as the RESERVE of web-ifc's own booleans
 // (see SetBooleanFallback and docs/boolean-fallback.md). UMD file: under the bundler it takes the CommonJS branch.
@@ -707,6 +713,50 @@ export class IfcAPI {
   }
 
   /**
+   * Creates a reader of the lines of an IFC file, without opening a model: the file is read once, in parts, to find where
+   * each line is, and not kept in memory. Lines are then read from the source and parsed when asked for.
+   * To not read the whole file again the next time, store what IncrementalReader.exportIndex returns and give it as options.index.
+   * It is checked that the source has the size and header lines of the file that was indexed, which does not find every
+   * change: use options.key for a source that may be edited in place.
+   * @param source a Blob or File, or a function of signature (offset:number, size: number) => Uint8Array | Promise<Uint8Array>
+   * that will retrieve the IFC data. It is kept by the reader, and its content must not change: a Blob of a file that
+   * changed can no longer be read, but a function has to see to that itself. In Node, fs.openAsBlob opens a file as a Blob.
+   * @param options a saved index or how to create one, a key for the version of the file, and
+   * ALLOW_INCOMPATIBLE_SCHEMA_ALIASES. Other loader settings do not apply, as no model is opened.
+   * @throws if the file is malformed, where OpenModel would return -1, if it has an express ID over 4294967295, which
+   * OpenModel takes for another one, or if it has no FILE_SCHEMA header or its schema is not supported
+   * @throws if the saved index is damaged, in the format of another version, or not of this source. Create one without it then.
+   * @example
+   * // A stream has to be stored first, as lines are read from any place in the file.
+   * // In a browser: Chrome keeps a large blob on disk, not in memory
+   * const file = await (await fetch(url)).blob();
+   * // In Node: a blob made from a stream is held in memory, so write it to a file instead
+   * await fs.promises.writeFile(path, stream);
+   * const file = await fs.openAsBlob(path);
+   *
+   * const reader = await api.CreateIncrementalReader(file, { index: { references: true } });
+   * const walls = await reader.getLines(reader.getLineIDsWithType(IFCWALL));
+   * await fs.promises.writeFile("index.bin", reader.exportIndex());
+   *
+   * // in another process, with the same file
+   * const index = await fs.promises.readFile("index.bin");
+   * const reader = await api.CreateIncrementalReader(file, { index });
+   */
+  async CreateIncrementalReader(source: LineSource, options: IncrementalReaderOptions = {}): Promise<IncrementalReader> {
+    const { index: from, key, ALLOW_INCOMPATIBLE_SCHEMA_ALIASES } = options;
+    // not instanceof, which fails for an array of another realm
+    const index = ArrayBuffer.isView(from)
+      ? await FileIndex.load(source, from, { key })
+      : await FileIndex.create(source, this.wasmModule, { references: from?.references, key });
+    const header = this.wasmModule.ParseHeaderLine(index.header, FILE_SCHEMA);
+    const schemaName = header?.arguments?.[0]?.[0]?.value;
+    if (typeof schemaName !== "string") throw new Error("Missing or invalid FILE_SCHEMA header");
+    const schema = this.LookupSchemaId(schemaName, ALLOW_INCOMPATIBLE_SCHEMA_ALIASES);
+    if (schema == -1) throw new Error("Unsupported Schema:" + schemaName);
+    return new IncrementalReader(index, { schemaName, schema, parser: this.wasmModule });
+  }
+
+  /**
    * Fetches the ifc schema version of a given model
    * @param modelID Model ID
    * @returns IFC Schema version
@@ -938,10 +988,7 @@ export class IfcAPI {
     for (const rawLineData of rawLineDatas) {
       let lineData;
       try {
-        lineData = FromRawLineData[this.modelSchemaList[modelID]][
-          rawLineData.type
-        ](rawLineData.arguments);
-        lineData.expressID = rawLineData.ID;
+        lineData = toLineObject(this.modelSchemaList[modelID], rawLineData);
       } catch (e) {
         Log.error("Invalid IFC Line:" + expressIDs[i]);
         // throw an error when the line is defined
