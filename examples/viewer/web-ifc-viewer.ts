@@ -181,6 +181,7 @@ async function resetCode() {
 
 async function clearMem() {
   ClearScene();
+  InitBasicScene();   // the lights were removed too
   ifcThree.ClearSectionElements();
   sectionTool?.Reset();
   ifcAPI.Dispose();
